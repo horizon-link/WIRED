@@ -1,0 +1,349 @@
+//! WIRED desktop: runs the peer-to-peer node and shows the chat UI.
+//!
+//! The UI is bundled with the app and talks to the node through the commands
+//! below. Nothing is loaded from the internet. Links in messages open in your
+//! normal browser.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
+
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder,
+    async_runtime::JoinHandle,
+    menu::{Menu, PredefinedMenuItem, Submenu},
+    webview::NewWindowResponse,
+    window::Color,
+};
+use tauri_plugin_opener::OpenerExt;
+use tokio::sync::{RwLock, broadcast::error::RecvError};
+use wired_core::{
+    ChannelInfo, GroupInfo, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options,
+    Status,
+};
+
+const MAIN: &str = "main";
+/// Lets you run a second copy with its own identity and history, for trying
+/// WIRED with yourself: `WIRED_DATA_DIR=/tmp/wired-b cargo run`.
+const DATA_DIR_VAR: &str = "WIRED_DATA_DIR";
+
+struct AppState {
+    dir: PathBuf,
+    node: RwLock<Node>,
+    forwarder: Mutex<Option<JoinHandle<()>>>,
+}
+
+type Res<T> = Result<T, String>;
+
+fn options() -> Options {
+    Options {
+        network: Network::Internet,
+        redial_every: Duration::from_secs(10),
+    }
+}
+
+async fn node(state: &AppState) -> Node {
+    state.node.read().await.clone()
+}
+
+/// Forwards the node's events to the UI as `wired` events.
+fn forward_events(app: &AppHandle, node: &Node) -> JoinHandle<()> {
+    let app = app.clone();
+    let mut rx = node.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    let _ = app.emit("wired", event);
+                }
+                // We fell behind; tell the UI to refetch everything.
+                Err(RecvError::Lagged(_)) => {
+                    for event in [NodeEvent::Group, NodeEvent::Channels, NodeEvent::Members] {
+                        let _ = app.emit("wired", event);
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+// --- commands ---------------------------------------------------------------------
+
+#[tauri::command]
+async fn status(state: State<'_, AppState>) -> Res<Status> {
+    Ok(node(&state).await.status())
+}
+
+#[tauri::command]
+async fn create_group(
+    state: State<'_, AppState>,
+    group_name: String,
+    name: String,
+) -> Res<GroupInfo> {
+    node(&state)
+        .await
+        .create_group(&group_name, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn join(state: State<'_, AppState>, invite: String, name: String) -> Res<String> {
+    node(&state)
+        .await
+        .join(&invite, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn create_invite(state: State<'_, AppState>, hours: i64) -> Res<String> {
+    node(&state)
+        .await
+        .create_invite(hours)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn channels(state: State<'_, AppState>) -> Res<Vec<ChannelInfo>> {
+    Ok(node(&state).await.channels())
+}
+
+#[tauri::command]
+async fn create_channel(state: State<'_, AppState>, name: String) -> Res<ChannelInfo> {
+    node(&state)
+        .await
+        .create_channel(&name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn messages(
+    state: State<'_, AppState>,
+    channel: String,
+    before_ts: Option<i64>,
+    before_id: Option<String>,
+    limit: Option<usize>,
+) -> Res<MessagePage> {
+    let before = before_ts.zip(before_id);
+    node(&state)
+        .await
+        .messages(&channel, before, limit.unwrap_or(50))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn send(state: State<'_, AppState>, channel: String, text: String) -> Res<MessageView> {
+    node(&state)
+        .await
+        .send(&channel, &text)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn members(state: State<'_, AppState>) -> Res<Vec<Member>> {
+    Ok(node(&state).await.members())
+}
+
+#[tauri::command]
+async fn mark_read(state: State<'_, AppState>, channel: String) -> Res<()> {
+    node(&state)
+        .await
+        .mark_read(&channel)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn unread(state: State<'_, AppState>) -> Res<BTreeMap<String, usize>> {
+    node(&state)
+        .await
+        .unread_counts()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_name(state: State<'_, AppState>, name: String) -> Res<()> {
+    node(&state)
+        .await
+        .set_name(&name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn export_identity(state: State<'_, AppState>) -> Res<String> {
+    Ok(node(&state).await.export_identity())
+}
+
+/// Swaps in a backed-up identity. Only on a computer that hasn't joined a group yet;
+/// afterwards, join with an invite from a friend and your history syncs back.
+#[tauri::command]
+async fn restore_identity(app: AppHandle, state: State<'_, AppState>, key: String) -> Res<Status> {
+    let mut slot = state.node.write().await;
+    if slot.status().group.is_some() {
+        return Err(
+            "This computer is already in a group, so its identity can't be replaced.".into(),
+        );
+    }
+    slot.shutdown().await;
+    let restored = wired_core::restore_identity(&state.dir, &key).map_err(|e| e.to_string());
+    let reopened = Node::open(&state.dir, options())
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(old) = state
+        .forwarder
+        .lock()
+        .unwrap()
+        .replace(forward_events(&app, &reopened))
+    {
+        old.abort();
+    }
+    *slot = reopened;
+    restored?;
+    Ok(slot.status())
+}
+
+// --- window -------------------------------------------------------------------------
+
+fn is_app_page(url: &Url) -> bool {
+    let dev =
+        cfg!(debug_assertions) && url.host_str() == Some("localhost") && url.port() == Some(5173);
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") || dev
+}
+
+fn open_external(app: &AppHandle, url: &Url) {
+    if matches!(url.scheme(), "http" | "https") {
+        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+    }
+}
+
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let wired = Submenu::with_items(app, "WIRED", true, &[&PredefinedMenuItem::quit(app, None)?])?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    Menu::with_items(app, &[&wired, &edit])
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    match std::env::var_os(DATA_DIR_VAR) {
+        Some(dir) => PathBuf::from(dir),
+        None => app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| Path::new(".wired").to_path_buf()),
+    }
+}
+
+pub fn run() {
+    let mut builder = tauri::Builder::default();
+    // A second copy with its own data folder is allowed (for testing with yourself);
+    // otherwise launching again just focuses the open window.
+    if std::env::var_os(DATA_DIR_VAR).is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window(MAIN) {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    let app = builder
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .invoke_handler(tauri::generate_handler![
+            status,
+            create_group,
+            join,
+            create_invite,
+            channels,
+            create_channel,
+            messages,
+            send,
+            members,
+            mark_read,
+            unread,
+            set_name,
+            export_identity,
+            restore_identity,
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let dir = data_dir(&handle);
+            let node = tauri::async_runtime::block_on(Node::open(&dir, options()))?;
+            let forwarder = forward_events(&handle, &node);
+            app.manage(AppState {
+                dir,
+                node: RwLock::new(node),
+                forwarder: Mutex::new(Some(forwarder)),
+            });
+
+            let nav = handle.clone();
+            let popups = handle.clone();
+            WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+                .title("WIRED")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(760.0, 520.0)
+                .background_color(Color(7, 10, 14, 255))
+                .on_navigation(move |url| {
+                    if is_app_page(url) {
+                        return true;
+                    }
+                    open_external(&nav, url);
+                    false
+                })
+                .on_new_window(move |url, _features| {
+                    open_external(&popups, &url);
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+            app.set_menu(build_menu(&handle)?)?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("failed to start WIRED");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            // Close connections cleanly so friends see us go offline right away.
+            let state = app.state::<AppState>();
+            tauri::async_runtime::block_on(async {
+                let node = node(&state).await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), node.shutdown()).await;
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bundled_pages_stay_in_the_window() {
+        assert!(is_app_page(
+            &Url::parse("tauri://localhost/index.html").unwrap()
+        ));
+        assert!(is_app_page(
+            &Url::parse("http://tauri.localhost/index.html").unwrap()
+        ));
+        assert!(!is_app_page(
+            &Url::parse("https://tauri.localhost.evil.com/").unwrap()
+        ));
+        assert!(!is_app_page(&Url::parse("https://example.com").unwrap()));
+        assert!(!is_app_page(&Url::parse("http://localhost:8000").unwrap()));
+    }
+}

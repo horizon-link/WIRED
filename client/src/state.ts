@@ -1,0 +1,159 @@
+import type { Channel, Member, Message, MessagePage, NodeEvent, Status } from "./types";
+
+export const MAX_MESSAGES_PER_CHANNEL = 1000;
+
+export type View = { kind: "channel"; id: string } | { kind: "missed" };
+
+export interface ChatState {
+  status: Status | null;
+  channels: Channel[];
+  view: View | null;
+  messages: Record<string, Message[]>;
+  hasMore: Record<string, boolean>;
+  /** Channels whose latest page has been loaded. */
+  loaded: Record<string, boolean>;
+  /** Where to draw "while you were away" in each channel, fixed when you open it. */
+  divider: Record<string, string | null>;
+  members: Member[];
+  unread: Record<string, number>;
+}
+
+export type Action =
+  | { type: "status"; status: Status }
+  | { type: "channels"; channels: Channel[] }
+  | { type: "members"; members: Member[] }
+  | { type: "unread"; unread: Record<string, number> }
+  | { type: "open"; channelId: string }
+  | { type: "open-missed" }
+  | { type: "history"; channelId: string; page: MessagePage; mode: "latest" | "older" }
+  | { type: "event"; event: NodeEvent }
+  | { type: "system"; channelId: string; text: string; now?: number }
+  | { type: "clear"; channelId: string };
+
+export function initialState(): ChatState {
+  return {
+    status: null,
+    channels: [],
+    view: null,
+    messages: {},
+    hasMore: {},
+    loaded: {},
+    divider: {},
+    members: [],
+    unread: {},
+  };
+}
+
+export function order(a: Message, b: Message): number {
+  return a.ts - b.ts || a.id.localeCompare(b.id);
+}
+
+/** Adds messages in time order (late arrivals slot into their place), without duplicates. */
+export function merge(existing: Message[], incoming: Message[]): Message[] {
+  const seen = new Set(existing.map((m) => m.id));
+  const fresh = incoming.filter((m) => !seen.has(m.id));
+  if (fresh.length === 0) return existing;
+  const all = [...existing, ...fresh].sort(order);
+  return all.length > MAX_MESSAGES_PER_CHANNEL ? all.slice(all.length - MAX_MESSAGES_PER_CHANNEL) : all;
+}
+
+let localId = 0;
+
+export function systemLine(channelId: string, text: string, now = Date.now()): Message {
+  localId += 1;
+  return {
+    id: `~local-${String(localId).padStart(6, "0")}`,
+    channel: channelId,
+    author: { id: "", name: "wired" },
+    text,
+    ts: now,
+    received_at: now,
+    late: false,
+    mine: false,
+    system: true,
+  };
+}
+
+function totalUnread(unread: Record<string, number>): number {
+  return Object.values(unread).reduce((a, b) => a + b, 0);
+}
+
+export function reducer(state: ChatState, action: Action): ChatState {
+  switch (action.type) {
+    case "status":
+      return { ...state, status: action.status };
+
+    case "channels": {
+      const ids = new Set(action.channels.map((c) => c.id));
+      let view = state.view;
+      if (view?.kind === "channel" && !ids.has(view.id)) view = null;
+      if (!view && action.channels.length > 0) {
+        view = totalUnread(state.unread) > 0 ? { kind: "missed" } : { kind: "channel", id: action.channels[0].id };
+      }
+      return { ...state, channels: action.channels, view };
+    }
+
+    case "members":
+      return { ...state, members: action.members };
+
+    case "unread": {
+      // Coming back to a group with things waiting: start on the catch-up view.
+      const firstLook = state.view === null && totalUnread(action.unread) > 0;
+      return { ...state, unread: action.unread, view: firstLook ? { kind: "missed" } : state.view };
+    }
+
+    case "open": {
+      const leaving = state.view?.kind === "channel" ? state.view.id : null;
+      const divider = { ...state.divider };
+      if (leaving && leaving !== action.channelId) divider[leaving] = null;
+      return {
+        ...state,
+        view: { kind: "channel", id: action.channelId },
+        // reload so the divider reflects what's unread right now
+        loaded: { ...state.loaded, [action.channelId]: false },
+        divider,
+      };
+    }
+
+    case "open-missed":
+      return { ...state, view: { kind: "missed" } };
+
+    case "history": {
+      const existing = state.messages[action.channelId] ?? [];
+      const keepLocal = action.mode === "latest" ? existing.filter((m) => m.system) : existing;
+      const messages = merge(keepLocal, action.page.messages);
+      const divider =
+        action.mode === "latest" && state.divider[action.channelId] == null
+          ? action.page.first_unread
+          : (state.divider[action.channelId] ?? null);
+      return {
+        ...state,
+        messages: { ...state.messages, [action.channelId]: messages },
+        hasMore: { ...state.hasMore, [action.channelId]: action.page.has_more },
+        loaded: { ...state.loaded, [action.channelId]: true },
+        divider: { ...state.divider, [action.channelId]: divider },
+      };
+    }
+
+    case "event": {
+      if (action.event.type !== "message") return state;
+      const m = action.event.message;
+      const list = state.messages[m.channel];
+      if (!list) return state; // not loaded yet; it'll come with the first page
+      return { ...state, messages: { ...state.messages, [m.channel]: merge(list, [m]) } };
+    }
+
+    case "system": {
+      const line = systemLine(action.channelId, action.text, action.now);
+      const list = state.messages[action.channelId] ?? [];
+      return { ...state, messages: { ...state.messages, [action.channelId]: [...list, line] } };
+    }
+
+    case "clear":
+      return {
+        ...state,
+        messages: { ...state.messages, [action.channelId]: [] },
+        divider: { ...state.divider, [action.channelId]: null },
+      };
+  }
+}

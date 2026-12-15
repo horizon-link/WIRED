@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The bundled UI: call WIRED's own commands and listen for its events.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

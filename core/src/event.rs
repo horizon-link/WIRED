@@ -1,0 +1,259 @@
+//! Signed events: the one thing peers exchange.
+//!
+//! Everything in a group, from creating it, to inviting and joining, to channels
+//! and messages, is an event written by one member and signed with their key.
+//! Events never change once written; each author numbers theirs 1, 2, 3…
+//!
+//! The signature covers the exact JSON text in `payload`, which is stored and
+//! sent as-is. A future version can add fields or event kinds, and older apps
+//! can still check signatures and pass those events along unchanged.
+
+use iroh::{PublicKey, SecretKey, Signature};
+use serde::{Deserialize, Serialize};
+
+/// Bumped only for changes older apps can't understand at all.
+pub const FORMAT_VERSION: u32 = 1;
+
+pub const MAX_TEXT_CHARS: usize = 4000;
+pub const MAX_NAME_CHARS: usize = 32;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Body {
+    /// The first event of a group, written by its creator.
+    Genesis {
+        group_name: String,
+        name: String,
+    },
+    /// Changes the author's display name.
+    Profile {
+        name: String,
+    },
+    /// Announces an invite. Only a hash of the secret token is shared, so the
+    /// group's history can't be used to forge a join.
+    Invite {
+        token_hash: String,
+        expires: i64,
+    },
+    /// Written by a newcomer, proving they hold an invite token.
+    Join {
+        token: String,
+        name: String,
+    },
+    Channel {
+        channel: String,
+        name: String,
+    },
+    Message {
+        channel: String,
+        text: String,
+    },
+    /// A kind from a newer version. Kept and forwarded, not shown.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Body {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Body::Genesis { .. } => "genesis",
+            Body::Profile { .. } => "profile",
+            Body::Invite { .. } => "invite",
+            Body::Join { .. } => "join",
+            Body::Channel { .. } => "channel",
+            Body::Message { .. } => "message",
+            Body::Unknown => "unknown",
+        }
+    }
+
+    pub fn channel(&self) -> Option<&str> {
+        match self {
+            Body::Message { channel, .. } | Body::Channel { channel, .. } => Some(channel),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Payload {
+    pub v: u32,
+    pub group: String,
+    /// Hex-encoded public key of the writer.
+    pub author: String,
+    /// 1, 2, 3… per author. Lets peers see exactly what they're missing.
+    pub seq: u64,
+    /// When the author wrote it, in unix milliseconds (their clock).
+    pub ts: i64,
+    pub body: Body,
+}
+
+/// What travels between peers and sits in the database.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SignedEvent {
+    pub payload: String,
+    pub sig: String,
+}
+
+/// A signed event whose signature has been checked.
+#[derive(Clone, Debug)]
+pub struct Event {
+    /// BLAKE3 hash of the payload text.
+    pub id: String,
+    pub payload: Payload,
+    pub signed: SignedEvent,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum EventError {
+    #[error("payload is not valid JSON for this version")]
+    BadPayload,
+    #[error("unknown format version {0}")]
+    Version(u32),
+    #[error("bad author key")]
+    BadAuthor,
+    #[error("bad signature encoding")]
+    BadSignature,
+    #[error("signature does not match")]
+    Forged,
+    #[error("field too long")]
+    TooLong,
+}
+
+pub fn key_hex(key: &PublicKey) -> String {
+    hex::encode(key.as_bytes())
+}
+
+pub fn parse_key(hex_key: &str) -> Option<PublicKey> {
+    let bytes: [u8; 32] = hex::decode(hex_key).ok()?.try_into().ok()?;
+    PublicKey::from_bytes(&bytes).ok()
+}
+
+fn within_limits(body: &Body) -> bool {
+    let short = |s: &str| s.chars().count() <= MAX_NAME_CHARS;
+    match body {
+        Body::Genesis { group_name, name } => short(group_name) && short(name),
+        Body::Profile { name } | Body::Join { name, .. } => short(name),
+        Body::Channel { name, .. } => short(name),
+        Body::Message { text, .. } => text.chars().count() <= MAX_TEXT_CHARS,
+        Body::Invite { .. } | Body::Unknown => true,
+    }
+}
+
+impl SignedEvent {
+    pub fn create(secret: &SecretKey, payload: &Payload) -> Self {
+        let text = serde_json::to_string(payload).expect("payload serializes");
+        let sig = secret.sign(text.as_bytes());
+        SignedEvent {
+            payload: text,
+            sig: hex::encode(sig.to_bytes()),
+        }
+    }
+
+    /// Checks the signature and limits, and returns the parsed event.
+    pub fn verify(&self) -> Result<Event, EventError> {
+        let payload: Payload =
+            serde_json::from_str(&self.payload).map_err(|_| EventError::BadPayload)?;
+        if payload.v != FORMAT_VERSION {
+            return Err(EventError::Version(payload.v));
+        }
+        let author = parse_key(&payload.author).ok_or(EventError::BadAuthor)?;
+        let sig_bytes: [u8; 64] = hex::decode(&self.sig)
+            .ok()
+            .and_then(|b| b.try_into().ok())
+            .ok_or(EventError::BadSignature)?;
+        author
+            .verify(self.payload.as_bytes(), &Signature::from_bytes(&sig_bytes))
+            .map_err(|_| EventError::Forged)?;
+        if !within_limits(&payload.body) {
+            return Err(EventError::TooLong);
+        }
+        Ok(Event {
+            id: blake3::hash(self.payload.as_bytes()).to_hex().to_string(),
+            payload,
+            signed: self.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payload(secret: &SecretKey, body: Body) -> Payload {
+        Payload {
+            v: FORMAT_VERSION,
+            group: "g".into(),
+            author: key_hex(&secret.public()),
+            seq: 1,
+            ts: 1_700_000_000_000,
+            body,
+        }
+    }
+
+    #[test]
+    fn signed_events_verify() {
+        let key = SecretKey::generate();
+        let p = payload(
+            &key,
+            Body::Message {
+                channel: "c".into(),
+                text: "hello".into(),
+            },
+        );
+        let event = SignedEvent::create(&key, &p).verify().unwrap();
+        assert_eq!(event.payload, p);
+        assert_eq!(event.id.len(), 64);
+    }
+
+    #[test]
+    fn edited_text_is_caught() {
+        let key = SecretKey::generate();
+        let p = payload(
+            &key,
+            Body::Message {
+                channel: "c".into(),
+                text: "hello".into(),
+            },
+        );
+        let mut signed = SignedEvent::create(&key, &p);
+        signed.payload = signed.payload.replace("hello", "hullo");
+        assert_eq!(signed.verify().unwrap_err(), EventError::Forged);
+    }
+
+    #[test]
+    fn someone_else_cannot_sign_as_you() {
+        let me = SecretKey::generate();
+        let impostor = SecretKey::generate();
+        let p = payload(&me, Body::Profile { name: "me".into() });
+        let forged = SignedEvent::create(&impostor, &p);
+        assert_eq!(forged.verify().unwrap_err(), EventError::Forged);
+    }
+
+    #[test]
+    fn oversized_messages_are_rejected() {
+        let key = SecretKey::generate();
+        let text = "x".repeat(MAX_TEXT_CHARS + 1);
+        let p = payload(
+            &key,
+            Body::Message {
+                channel: "c".into(),
+                text,
+            },
+        );
+        let signed = SignedEvent::create(&key, &p);
+        assert_eq!(signed.verify().unwrap_err(), EventError::TooLong);
+    }
+
+    #[test]
+    fn unknown_kinds_from_newer_versions_still_verify() {
+        let key = SecretKey::generate();
+        let p = payload(&key, Body::Profile { name: "x".into() });
+        let text = serde_json::to_string(&p).unwrap().replace(
+            r#""kind":"profile","name":"x""#,
+            r#""kind":"reaction","emoji":"*""#,
+        );
+        let sig = hex::encode(key.sign(text.as_bytes()).to_bytes());
+        let event = SignedEvent { payload: text, sig }.verify().unwrap();
+        assert_eq!(event.payload.body, Body::Unknown);
+    }
+}

@@ -1,0 +1,11 @@
+# builds and dependencies
+target/
+node_modules/
+client/dist/
+desktop/src-tauri/gen/
+
+# local data and secrets
+*.db
+*.db-shm
+*.db-wal
+.env

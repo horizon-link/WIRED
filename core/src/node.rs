@@ -1,0 +1,1070 @@
+//! A WIRED node: one person's app. It keeps the local copy of the group, talks
+//! to the other members over iroh, and syncs whatever either side is missing.
+//!
+//! Sync works like this. Each side says how far it has read each author
+//! ("I have Ana up to 41, Kei up to 7"), and the other sends whatever is past
+//! that. New events are then pushed live, and passed along to everyone else
+//! who's connected. So a message reaches you as long as anyone who has it is
+//! online at the same time as you.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::Path,
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use anyhow::{Context, anyhow, bail};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use iroh::{
+    Endpoint, EndpointAddr, SecretKey,
+    endpoint::{Connection, RecvStream, SendStream, presets},
+    protocol::{AcceptError, ProtocolHandler, Router},
+};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::{broadcast, mpsc},
+    task::JoinHandle,
+};
+
+use crate::{
+    event::{
+        Body, Event, FORMAT_VERSION, MAX_NAME_CHARS, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex,
+        parse_key,
+    },
+    state::{ChannelInfo, GroupInfo, GroupState, token_hash},
+    store::{Store, StoredEvent},
+};
+
+/// Identifies the WIRED sync protocol during the connection handshake.
+pub const ALPN: &[u8] = b"wired/sync/1";
+const PROTOCOL_VERSION: u32 = 1;
+const MAX_FRAME: usize = 4 * 1024 * 1024;
+const BATCH: usize = 256;
+const PEER_QUEUE: usize = 1024;
+/// A message that reaches you more than this long after it was written is
+/// marked as delivered late.
+const LATE_AFTER_MS: i64 = 60_000;
+const TICKET_PREFIX: &str = "wired1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    /// Real use: finds peers anywhere and gets through home routers, with n0's
+    /// public relays as a fallback.
+    Internet,
+    /// Tests: localhost only, no relays, no lookups.
+    LocalOnly,
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub network: Network,
+    /// How often to retry members we're not connected to.
+    pub redial_every: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            network: Network::Internet,
+            redial_every: Duration::from_secs(10),
+        }
+    }
+}
+
+// --- views handed to the UI -------------------------------------------------------
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Author {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct MessageView {
+    pub id: String,
+    pub channel: String,
+    pub author: Author,
+    pub text: String,
+    /// When it was written (sender's clock), unix ms.
+    pub ts: i64,
+    /// When this device got it, unix ms.
+    pub received_at: i64,
+    /// Arrived well after it was written, for example while you were offline.
+    pub late: bool,
+    pub mine: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct MessagePage {
+    pub messages: Vec<MessageView>,
+    pub has_more: bool,
+    /// The first message you haven't seen in this channel, if any.
+    pub first_unread: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Member {
+    pub id: String,
+    pub name: String,
+    pub online: bool,
+    pub me: bool,
+    pub creator: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Status {
+    pub id: String,
+    pub name: Option<String>,
+    pub group: Option<GroupInfo>,
+    /// Waiting to reach the person who invited us.
+    pub joining: bool,
+}
+
+/// Pushed to the UI as things change.
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NodeEvent {
+    Message { message: MessageView },
+    Group,
+    Channels,
+    Members,
+}
+
+// --- wire format --------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Frame {
+    Hello {
+        v: u32,
+        group: String,
+        token: Option<String>,
+        have: BTreeMap<String, u64>,
+        addrs: Vec<EndpointAddr>,
+    },
+    Events {
+        events: Vec<SignedEvent>,
+    },
+}
+
+async fn write_frame(send: &mut SendStream, frame: &Frame) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(frame)?;
+    if bytes.len() > MAX_FRAME {
+        bail!("frame too large");
+    }
+    send.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
+    send.write_all(&bytes).await?;
+    Ok(())
+}
+
+async fn read_frame(recv: &mut RecvStream) -> anyhow::Result<Frame> {
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        bail!("frame too large");
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf).await?;
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct Ticket {
+    group: String,
+    group_name: String,
+    token: String,
+    inviter: EndpointAddr,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+struct PendingJoin {
+    token: String,
+    inviter: String,
+}
+
+// --- helpers ----------------------------------------------------------------------
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::fill(&mut buf[..]);
+    hex::encode(buf)
+}
+
+const IDENTITY_FILE: &str = "identity.key";
+
+fn load_or_create_identity(dir: &Path) -> anyhow::Result<SecretKey> {
+    let path = dir.join(IDENTITY_FILE);
+    if let Ok(text) = fs::read_to_string(&path) {
+        return parse_identity(&text).context("identity file is damaged");
+    }
+    let key = SecretKey::generate();
+    fs::write(&path, hex::encode(key.to_bytes()))?;
+    restrict_permissions(&path);
+    Ok(key)
+}
+
+fn parse_identity(text: &str) -> Option<SecretKey> {
+    let text = text
+        .trim()
+        .strip_prefix("wired-key1:")
+        .unwrap_or(text.trim());
+    let bytes: [u8; 32] = hex::decode(text).ok()?.try_into().ok()?;
+    Some(SecretKey::from_bytes(&bytes))
+}
+
+#[cfg(unix)]
+fn restrict_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_permissions(_path: &Path) {}
+
+/// Replaces this device's identity with a backed-up key. Only valid while the
+/// node for `dir` isn't running.
+pub fn restore_identity(dir: &Path, backup: &str) -> anyhow::Result<String> {
+    let key = parse_identity(backup).ok_or_else(|| anyhow!("That isn't a WIRED identity key."))?;
+    fs::create_dir_all(dir)?;
+    let path = dir.join(IDENTITY_FILE);
+    fs::write(&path, hex::encode(key.to_bytes()))?;
+    restrict_permissions(&path);
+    Ok(key_hex(&key.public()))
+}
+
+fn clean_name(name: &str, what: &str) -> anyhow::Result<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("{what} can't be empty.");
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        bail!("{what} can be at most {MAX_NAME_CHARS} characters.");
+    }
+    Ok(name.to_string())
+}
+
+// --- the node -----------------------------------------------------------------------
+
+struct Peer {
+    conn_id: u64,
+    i_dialed: bool,
+    conn: Connection,
+    tx: mpsc::Sender<Frame>,
+    /// What we believe this peer has, per author.
+    have: BTreeMap<String, u64>,
+}
+
+pub struct Inner {
+    secret: SecretKey,
+    me: String,
+    store: Store,
+    endpoint: Endpoint,
+    options: Options,
+    router: Mutex<Option<Router>>,
+    state: Mutex<GroupState>,
+    peers: Mutex<HashMap<String, Peer>>,
+    dialing: Mutex<HashSet<String>>,
+    next_conn: AtomicU64,
+    events: broadcast::Sender<NodeEvent>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+#[derive(Clone)]
+pub struct Node(Arc<Inner>);
+
+#[derive(Debug)]
+struct Handler(Weak<Inner>);
+
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Node").field("me", &self.me).finish()
+    }
+}
+
+impl ProtocolHandler for Handler {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        if let Some(inner) = self.0.upgrade()
+            && let Err(e) = inner.clone().run_connection(conn, false, None).await
+        {
+            tracing::debug!("incoming connection ended: {e:#}");
+        }
+        Ok(())
+    }
+}
+
+impl Node {
+    /// Opens (or creates) the node stored in `dir`.
+    pub async fn open(dir: &Path, options: Options) -> anyhow::Result<Node> {
+        fs::create_dir_all(dir)?;
+        let secret = load_or_create_identity(dir)?;
+        let store = Store::open(&dir.join("wired.db"))?;
+
+        let builder = match options.network {
+            Network::Internet => Endpoint::builder(presets::N0),
+            Network::LocalOnly => Endpoint::builder(presets::Minimal)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .map_err(|e| anyhow!("{e}"))?,
+        };
+        let endpoint = builder
+            .secret_key(secret.clone())
+            .alpns(vec![ALPN.to_vec()])
+            .bind()
+            .await?;
+
+        let (events, _) = broadcast::channel(1024);
+        let inner = Arc::new(Inner {
+            me: key_hex(&secret.public()),
+            secret,
+            store,
+            endpoint: endpoint.clone(),
+            options,
+            router: Mutex::new(None),
+            state: Mutex::new(GroupState::default()),
+            peers: Mutex::new(HashMap::new()),
+            dialing: Mutex::new(HashSet::new()),
+            next_conn: AtomicU64::new(1),
+            events,
+            tasks: Mutex::new(Vec::new()),
+        });
+        inner.reload_state();
+
+        let router = Router::builder(endpoint)
+            .accept(ALPN, Handler(Arc::downgrade(&inner)))
+            .spawn();
+        *inner.router.lock().unwrap() = Some(router);
+
+        let weak = Arc::downgrade(&inner);
+        let every = inner.options.redial_every;
+        let dialer = tokio::spawn(async move {
+            loop {
+                match weak.upgrade() {
+                    Some(inner) => inner.dial_missing(),
+                    None => break,
+                }
+                tokio::time::sleep(every).await;
+            }
+        });
+        inner.tasks.lock().unwrap().push(dialer);
+        Ok(Node(inner))
+    }
+
+    pub async fn shutdown(&self) {
+        for task in self.0.tasks.lock().unwrap().drain(..) {
+            task.abort();
+        }
+        let router = self.0.router.lock().unwrap().take();
+        if let Some(router) = router {
+            let _ = router.shutdown().await;
+        }
+        self.0.endpoint.close().await;
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<NodeEvent> {
+        self.0.events.subscribe()
+    }
+
+    pub fn id(&self) -> &str {
+        &self.0.me
+    }
+
+    pub fn status(&self) -> Status {
+        let inner = &self.0;
+        let state = inner.state.lock().unwrap();
+        let name = state
+            .members
+            .get(&inner.me)
+            .cloned()
+            .or_else(|| inner.store.get("my_name").ok().flatten());
+        Status {
+            id: inner.me.clone(),
+            name,
+            group: state.group.clone(),
+            joining: state.group.is_none() && inner.pending_join().is_some(),
+        }
+    }
+
+    /// The identity key, for backups. Anyone holding it can act as you.
+    pub fn export_identity(&self) -> String {
+        format!("wired-key1:{}", hex::encode(self.0.secret.to_bytes()))
+    }
+
+    pub fn create_group(&self, group_name: &str, my_name: &str) -> anyhow::Result<GroupInfo> {
+        let inner = &self.0;
+        if inner.group_id().is_some() {
+            bail!("You're already in a group.");
+        }
+        let group_name = clean_name(group_name, "The group name")?;
+        let my_name = clean_name(my_name, "Your name")?;
+        inner.store.set("group", &random_hex(16))?;
+        inner.store.set("my_name", &my_name)?;
+        inner.write(Body::Genesis {
+            group_name,
+            name: my_name,
+        })?;
+        inner.write(Body::Channel {
+            channel: random_hex(8),
+            name: "general".into(),
+        })?;
+        inner
+            .state
+            .lock()
+            .unwrap()
+            .group
+            .clone()
+            .ok_or_else(|| anyhow!("group was not created"))
+    }
+
+    /// Makes a single-use invite. Hand the returned text to one person.
+    pub async fn create_invite(&self, hours: i64) -> anyhow::Result<String> {
+        let inner = &self.0;
+        let group = inner
+            .state
+            .lock()
+            .unwrap()
+            .group
+            .clone()
+            .ok_or_else(|| anyhow!("Join or create a group first."))?;
+        if !(1..=24 * 30).contains(&hours) {
+            bail!("Invites last between 1 hour and 30 days.");
+        }
+        let token = URL_SAFE_NO_PAD.encode({
+            let mut b = [0u8; 16];
+            rand::fill(&mut b);
+            b
+        });
+        inner.write(Body::Invite {
+            token_hash: token_hash(&token),
+            expires: now_ms() + hours * 3_600_000,
+        })?;
+        if inner.options.network == Network::Internet {
+            let _ = tokio::time::timeout(Duration::from_secs(5), inner.endpoint.online()).await;
+        }
+        let ticket = Ticket {
+            group: group.id,
+            group_name: group.name,
+            token,
+            inviter: inner.my_addr(),
+        };
+        Ok(format!(
+            "{TICKET_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&ticket)?)
+        ))
+    }
+
+    /// Starts joining a group. Finishes on its own once the inviter is reachable;
+    /// watch for [`NodeEvent::Group`].
+    pub fn join(&self, invite: &str, my_name: &str) -> anyhow::Result<String> {
+        let inner = &self.0;
+        if inner.group_id().is_some() {
+            bail!("You're already in a group.");
+        }
+        let my_name = clean_name(my_name, "Your name")?;
+        let ticket = invite
+            .trim()
+            .strip_prefix(TICKET_PREFIX)
+            .and_then(|b| URL_SAFE_NO_PAD.decode(b).ok())
+            .and_then(|b| serde_json::from_slice::<Ticket>(&b).ok())
+            .ok_or_else(|| anyhow!("That invite isn't valid. Check you copied all of it."))?;
+        let inviter = key_hex(&ticket.inviter.id);
+        if inviter == inner.me {
+            bail!("That's your own invite. Send it to someone else.");
+        }
+        inner.store.set("group", &ticket.group)?;
+        inner.store.set("my_name", &my_name)?;
+        inner.save_addr(&ticket.inviter);
+        inner.store.set(
+            "pending_join",
+            &serde_json::to_string(&PendingJoin {
+                token: ticket.token.clone(),
+                inviter,
+            })?,
+        )?;
+        inner.write(Body::Join {
+            token: ticket.token,
+            name: my_name,
+        })?;
+        inner.emit(NodeEvent::Group);
+        inner.clone().dial_missing();
+        Ok(ticket.group_name)
+    }
+
+    pub fn set_name(&self, name: &str) -> anyhow::Result<()> {
+        let name = clean_name(name, "Your name")?;
+        self.0.store.set("my_name", &name)?;
+        self.0.write(Body::Profile { name })?;
+        Ok(())
+    }
+
+    pub fn channels(&self) -> Vec<ChannelInfo> {
+        self.0.state.lock().unwrap().channels.clone()
+    }
+
+    pub fn create_channel(&self, name: &str) -> anyhow::Result<ChannelInfo> {
+        let name = name.trim().to_lowercase().replace(' ', "-");
+        let ok = !name.is_empty()
+            && name.len() <= MAX_NAME_CHARS
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !ok {
+            bail!("Channel names use a-z, 0-9 and dashes, up to {MAX_NAME_CHARS} characters.");
+        }
+        if self.channels().iter().any(|c| c.name == name) {
+            bail!("There's already a channel called {name}.");
+        }
+        let channel = random_hex(8);
+        self.0.write(Body::Channel {
+            channel: channel.clone(),
+            name: name.clone(),
+        })?;
+        Ok(ChannelInfo { id: channel, name })
+    }
+
+    pub fn send(&self, channel: &str, text: &str) -> anyhow::Result<MessageView> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("Message is empty.");
+        }
+        if text.chars().count() > MAX_TEXT_CHARS {
+            bail!("Messages can be at most {MAX_TEXT_CHARS} characters.");
+        }
+        if !self.channels().iter().any(|c| c.id == channel) {
+            bail!("Unknown channel.");
+        }
+        let event = self.0.write(Body::Message {
+            channel: channel.into(),
+            text: text.into(),
+        })?;
+        let now = now_ms();
+        self.0
+            .view(&StoredEvent {
+                rid: 0,
+                event,
+                received_at: now,
+            })
+            .ok_or_else(|| anyhow!("You're not a member of this group yet."))
+    }
+
+    pub fn members(&self) -> Vec<Member> {
+        let inner = &self.0;
+        let state = inner.state.lock().unwrap();
+        let peers = inner.peers.lock().unwrap();
+        let creator = state.group.as_ref().map(|g| g.created_by.clone());
+        state
+            .members
+            .iter()
+            .map(|(id, name)| Member {
+                id: id.clone(),
+                name: name.clone(),
+                online: *id == inner.me || peers.contains_key(id),
+                me: *id == inner.me,
+                creator: creator.as_deref() == Some(id.as_str()),
+            })
+            .collect()
+    }
+
+    /// Messages in a channel, oldest first, `limit` at a time going back.
+    pub fn messages(
+        &self,
+        channel: &str,
+        before: Option<(i64, String)>,
+        limit: usize,
+    ) -> anyhow::Result<MessagePage> {
+        let inner = &self.0;
+        let limit = limit.clamp(1, 200);
+        let mut rows = inner.store.messages(
+            channel,
+            before.as_ref().map(|(ts, id)| (*ts, id.as_str())),
+            limit + 1,
+        )?;
+        let has_more = rows.len() > limit;
+        if has_more {
+            rows.remove(0);
+        }
+        let read = inner.read_marker(channel);
+        let first_unread = inner
+            .store
+            .unread(channel, read, &inner.me)?
+            .iter()
+            .find(|row| {
+                inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .is_member(&row.event.payload.author)
+            })
+            .map(|row| row.event.id.clone());
+        let messages = rows.iter().filter_map(|row| inner.view(row)).collect();
+        Ok(MessagePage {
+            messages,
+            has_more,
+            first_unread,
+        })
+    }
+
+    /// Marks everything currently in `channel` as seen.
+    pub fn mark_read(&self, channel: &str) -> anyhow::Result<()> {
+        let last = self.0.store.last_rid(channel)?;
+        self.0
+            .store
+            .set(&format!("read:{channel}"), &last.to_string())?;
+        Ok(())
+    }
+
+    /// Unseen messages per channel id.
+    pub fn unread_counts(&self) -> anyhow::Result<BTreeMap<String, usize>> {
+        let inner = &self.0;
+        let mut counts = BTreeMap::new();
+        for channel in self.channels() {
+            let read = inner.read_marker(&channel.id);
+            let unread = inner.store.unread(&channel.id, read, &inner.me)?;
+            let state = inner.state.lock().unwrap();
+            let n = unread
+                .iter()
+                .filter(|r| state.is_member(&r.event.payload.author))
+                .count();
+            if n > 0 {
+                counts.insert(channel.id, n);
+            }
+        }
+        Ok(counts)
+    }
+
+    /// Who we're connected to right now (for tests and diagnostics).
+    pub fn connected(&self) -> Vec<String> {
+        self.0.peers.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// This device's network address (for tests and diagnostics).
+    pub fn addr(&self) -> EndpointAddr {
+        self.0.my_addr()
+    }
+}
+
+impl Inner {
+    fn emit(&self, event: NodeEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn group_id(&self) -> Option<String> {
+        self.store.get("group").ok().flatten()
+    }
+
+    fn pending_join(&self) -> Option<PendingJoin> {
+        self.store
+            .get("pending_join")
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str(&s).ok())
+    }
+
+    fn read_marker(&self, channel: &str) -> i64 {
+        self.store
+            .get(&format!("read:{channel}"))
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    }
+
+    fn my_addr(&self) -> EndpointAddr {
+        let mut addr = self.endpoint.addr();
+        if addr.ip_addrs().next().is_none() {
+            for socket in self.endpoint.bound_sockets() {
+                if !socket.ip().is_unspecified() {
+                    addr = addr.with_ip_addr(socket);
+                }
+            }
+        }
+        addr
+    }
+
+    fn save_addr(&self, addr: &EndpointAddr) {
+        let id = key_hex(&addr.id);
+        if id != self.me
+            && let Ok(json) = serde_json::to_string(addr)
+        {
+            let _ = self.store.set(&format!("addr:{id}"), &json);
+        }
+    }
+
+    fn addr_for(&self, id: &str) -> Option<EndpointAddr> {
+        let saved = self
+            .store
+            .get(&format!("addr:{id}"))
+            .ok()
+            .flatten()
+            .and_then(|s| serde_json::from_str::<EndpointAddr>(&s).ok());
+        match (saved, self.options.network) {
+            (Some(addr), _) => Some(addr),
+            // On the internet, the key alone is enough: iroh looks up the rest.
+            (None, Network::Internet) => parse_key(id).map(EndpointAddr::new),
+            (None, Network::LocalOnly) => None,
+        }
+    }
+
+    fn known_addrs(&self) -> Vec<EndpointAddr> {
+        let members = self.state.lock().unwrap().member_ids();
+        let mut addrs = vec![self.my_addr()];
+        for (key, json) in self.store.keys_with_prefix("addr:").unwrap_or_default() {
+            let id = key.trim_start_matches("addr:");
+            if members.contains(id)
+                && let Ok(addr) = serde_json::from_str(&json)
+            {
+                addrs.push(addr);
+            }
+        }
+        addrs
+    }
+
+    fn reload_state(&self) {
+        let Some(group) = self.group_id() else { return };
+        let events = self.store.control_events().unwrap_or_default();
+        let state = GroupState::build(&group, &events);
+        if state.is_member(&self.me) {
+            let _ = self.store.delete("pending_join");
+        }
+        *self.state.lock().unwrap() = state;
+    }
+
+    /// Writes, signs and stores a new event of ours, then sends it to everyone connected.
+    fn write(&self, body: Body) -> anyhow::Result<Event> {
+        let group = self
+            .group_id()
+            .ok_or_else(|| anyhow!("Join or create a group first."))?;
+        let is_message = matches!(body, Body::Message { .. });
+        let payload = Payload {
+            v: FORMAT_VERSION,
+            group,
+            author: self.me.clone(),
+            seq: self.store.next_seq(&self.me)?,
+            ts: now_ms(),
+            body,
+        };
+        let event = SignedEvent::create(&self.secret, &payload).verify()?;
+        self.store.insert(&event, now_ms())?;
+        if !is_message {
+            self.reload_state();
+            self.emit(NodeEvent::Group);
+            self.emit(NodeEvent::Channels);
+            self.emit(NodeEvent::Members);
+        }
+        let peers: Vec<String> = self.peers.lock().unwrap().keys().cloned().collect();
+        for peer in peers {
+            self.push_author(&peer, &self.me);
+        }
+        Ok(event)
+    }
+
+    fn view(&self, row: &StoredEvent) -> Option<MessageView> {
+        let p = &row.event.payload;
+        let Body::Message { channel, text } = &p.body else {
+            return None;
+        };
+        let state = self.state.lock().unwrap();
+        let name = state.members.get(&p.author)?.clone();
+        Some(MessageView {
+            id: row.event.id.clone(),
+            channel: channel.clone(),
+            author: Author {
+                id: p.author.clone(),
+                name,
+            },
+            text: text.clone(),
+            ts: p.ts,
+            received_at: row.received_at,
+            late: p.author != self.me && row.received_at - p.ts > LATE_AFTER_MS,
+            mine: p.author == self.me,
+        })
+    }
+
+    /// Sends `peer` everything `author` wrote that it doesn't have yet.
+    fn push_author(&self, peer: &str, author: &str) {
+        let (mut after, tx) = {
+            let peers = self.peers.lock().unwrap();
+            let Some(p) = peers.get(peer) else { return };
+            (p.have.get(author).copied().unwrap_or(0), p.tx.clone())
+        };
+        loop {
+            let events = self
+                .store
+                .by_author_after(author, after, BATCH)
+                .unwrap_or_default();
+            let Some(last) = events.last() else { break };
+            let last_seq = serde_json::from_str::<Payload>(&last.payload)
+                .map(|p| p.seq)
+                .unwrap_or(after);
+            let full = events.len() == BATCH;
+            if tx.try_send(Frame::Events { events }).is_err() {
+                // The peer is far behind or gone. Drop the connection;
+                // reconnecting starts a clean catch-up.
+                if let Some(p) = self.peers.lock().unwrap().get(peer) {
+                    p.conn.close(1u32.into(), b"too slow");
+                }
+                return;
+            }
+            after = last_seq;
+            if let Some(p) = self.peers.lock().unwrap().get_mut(peer) {
+                let have = p.have.entry(author.to_string()).or_insert(0);
+                *have = (*have).max(after);
+            }
+            if !full {
+                break;
+            }
+        }
+    }
+
+    fn ingest(&self, signed: SignedEvent, from: &str) {
+        let Ok(event) = signed.verify() else { return };
+        if Some(&event.payload.group) != self.group_id().as_ref() {
+            return;
+        }
+        let author = event.payload.author.clone();
+        let seq = event.payload.seq;
+        let fresh = matches!(self.store.insert(&event, now_ms()), Ok(true));
+        if let Some(p) = self.peers.lock().unwrap().get_mut(from) {
+            let have = p.have.entry(author.clone()).or_insert(0);
+            if seq == *have + 1 {
+                *have = seq;
+            }
+        }
+        if !fresh {
+            return;
+        }
+
+        if matches!(event.payload.body, Body::Message { .. }) {
+            let row = StoredEvent {
+                rid: 0,
+                event,
+                received_at: now_ms(),
+            };
+            if let Some(message) = self.view(&row) {
+                self.emit(NodeEvent::Message { message });
+            }
+        } else {
+            self.reload_state();
+            self.emit(NodeEvent::Group);
+            self.emit(NodeEvent::Channels);
+            self.emit(NodeEvent::Members);
+        }
+
+        // Pass it on to everyone else who's connected.
+        let others: Vec<String> = self
+            .peers
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|k| *k != from)
+            .cloned()
+            .collect();
+        for peer in others {
+            self.push_author(&peer, &author);
+        }
+    }
+
+    /// Connects to members we're not connected to (and, while joining, the inviter).
+    fn dial_missing(self: Arc<Self>) {
+        let Some(group) = self.group_id() else { return };
+        let _ = group;
+        let mut targets: Vec<(String, Option<String>)> = Vec::new();
+        {
+            let state = self.state.lock().unwrap();
+            let peers = self.peers.lock().unwrap();
+            if !state.is_member(&self.me) {
+                if let Some(pending) = self.pending_join()
+                    && !peers.contains_key(&pending.inviter)
+                {
+                    targets.push((pending.inviter, Some(pending.token)));
+                }
+            } else {
+                for id in state.members.keys() {
+                    if *id != self.me && !peers.contains_key(id) {
+                        targets.push((id.clone(), None));
+                    }
+                }
+            }
+        }
+        for (id, token) in targets {
+            if !self.dialing.lock().unwrap().insert(id.clone()) {
+                continue;
+            }
+            let Some(addr) = self.addr_for(&id) else {
+                self.dialing.lock().unwrap().remove(&id);
+                continue;
+            };
+            let inner = self.clone();
+            tokio::spawn(async move {
+                let attempt = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    inner.endpoint.connect(addr, ALPN),
+                )
+                .await;
+                match attempt {
+                    Ok(Ok(conn)) => {
+                        inner.dialing.lock().unwrap().remove(&id);
+                        if let Err(e) = inner.clone().run_connection(conn, true, token).await {
+                            tracing::debug!("connection to {id} ended: {e:#}");
+                        }
+                    }
+                    _ => {
+                        inner.dialing.lock().unwrap().remove(&id);
+                    }
+                }
+            });
+        }
+    }
+
+    async fn run_connection(
+        self: Arc<Self>,
+        conn: Connection,
+        i_dialed: bool,
+        token: Option<String>,
+    ) -> anyhow::Result<()> {
+        let remote = key_hex(&conn.remote_id());
+        let group = self.group_id().ok_or_else(|| anyhow!("not in a group"))?;
+        let (mut send, mut recv) = if i_dialed {
+            conn.open_bi().await?
+        } else {
+            conn.accept_bi().await?
+        };
+
+        let mine = Frame::Hello {
+            v: PROTOCOL_VERSION,
+            group: group.clone(),
+            token,
+            have: self.store.version_vector()?,
+            addrs: self.known_addrs(),
+        };
+        let theirs = if i_dialed {
+            write_frame(&mut send, &mine).await?;
+            read_frame(&mut recv).await?
+        } else {
+            read_frame(&mut recv).await?
+        };
+        let Frame::Hello {
+            v,
+            group: their_group,
+            token: their_token,
+            have,
+            addrs,
+        } = theirs
+        else {
+            bail!("expected hello");
+        };
+
+        // Who may connect: members, someone holding a valid invite, or (while
+        // we're joining) the person who invited us.
+        let allowed = {
+            let state = self.state.lock().unwrap();
+            let pending = self.pending_join();
+            v == PROTOCOL_VERSION
+                && their_group == group
+                && (state.is_member(&remote)
+                    || (!i_dialed
+                        && their_token
+                            .as_deref()
+                            .is_some_and(|t| state.invite_usable(t, &remote, now_ms())))
+                    || (i_dialed && pending.is_some_and(|p| p.inviter == remote)))
+        };
+        if !allowed {
+            conn.close(2u32.into(), b"not a member");
+            bail!("refused {remote}");
+        }
+        if !i_dialed {
+            write_frame(&mut send, &mine).await?;
+        }
+        for addr in &addrs {
+            self.save_addr(addr);
+        }
+
+        // Register, keeping one connection per peer. If two exist (both sides
+        // dialed at once), both ends keep the one dialed by the lower key.
+        let conn_id = self.next_conn.fetch_add(1, Ordering::Relaxed);
+        let (tx, mut rx) = mpsc::channel::<Frame>(PEER_QUEUE);
+        {
+            let mut peers = self.peers.lock().unwrap();
+            if let Some(existing) = peers.get(&remote) {
+                let dialer = |me_dialed: bool| {
+                    if me_dialed {
+                        self.me.clone()
+                    } else {
+                        remote.clone()
+                    }
+                };
+                let keep_existing = dialer(existing.i_dialed) < dialer(i_dialed);
+                if keep_existing {
+                    drop(peers);
+                    conn.close(3u32.into(), b"duplicate");
+                    return Ok(());
+                }
+                existing.conn.close(3u32.into(), b"duplicate");
+            }
+            peers.insert(
+                remote.clone(),
+                Peer {
+                    conn_id,
+                    i_dialed,
+                    conn: conn.clone(),
+                    tx,
+                    have,
+                },
+            );
+        }
+        self.emit(NodeEvent::Members);
+
+        let writer = tokio::spawn(async move {
+            while let Some(frame) = rx.recv().await {
+                if write_frame(&mut send, &frame).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Catch the peer up on everything it's missing.
+        for author in self.store.version_vector()?.keys() {
+            self.push_author(&remote, author);
+        }
+
+        let result = loop {
+            match read_frame(&mut recv).await {
+                Ok(Frame::Events { events }) => {
+                    for event in events {
+                        self.ingest(event, &remote);
+                    }
+                }
+                Ok(Frame::Hello { .. }) => {}
+                Err(e) => break Err(e),
+            }
+        };
+
+        writer.abort();
+        let removed = {
+            let mut peers = self.peers.lock().unwrap();
+            if peers.get(&remote).is_some_and(|p| p.conn_id == conn_id) {
+                peers.remove(&remote);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.emit(NodeEvent::Members);
+        }
+        conn.close(0u32.into(), b"bye");
+        result
+    }
+}
