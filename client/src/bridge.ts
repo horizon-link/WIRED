@@ -1,4 +1,4 @@
-import type { Channel, GroupInfo, Member, Message, MessagePage, NodeEvent, Status } from "./types";
+import type { AppInfo, Channel, GroupInfo, Member, Message, MessagePage, NodeEvent, Status, UpdateInfo } from "./types";
 
 /** Everything the UI can ask of the peer-to-peer node running in the desktop app. */
 export interface Bridge {
@@ -17,6 +17,13 @@ export interface Bridge {
   exportIdentity(): Promise<string>;
   restoreIdentity(key: string): Promise<Status>;
   onEvent(handler: (event: NodeEvent) => void): Promise<() => void>;
+  appInfo(): Promise<AppInfo>;
+  checkUpdate(): Promise<UpdateInfo>;
+  /** Downloads, verifies and installs the newest version, then restarts. */
+  installUpdate(): Promise<void>;
+  setCheckOnStart(enabled: boolean): Promise<void>;
+  /** Fires when a startup check finds a newer version. */
+  onUpdate(handler: (info: UpdateInfo) => void): Promise<() => void>;
 }
 
 export function inTauri(): boolean {
@@ -43,6 +50,11 @@ async function tauriBridge(): Promise<Bridge> {
     exportIdentity: () => invoke("export_identity"),
     restoreIdentity: (key) => invoke("restore_identity", { key }),
     onEvent: (handler) => listen<NodeEvent>("wired", (e) => handler(e.payload)),
+    appInfo: () => invoke("app_info"),
+    checkUpdate: () => invoke("check_update"),
+    installUpdate: () => invoke("install_update"),
+    setCheckOnStart: (enabled) => invoke("set_check_on_start", { enabled }),
+    onUpdate: (handler) => listen<UpdateInfo>("wired-update", (e) => handler(e.payload)),
   };
 }
 

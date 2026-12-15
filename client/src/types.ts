@@ -57,3 +57,23 @@ export type NodeEvent =
   | { type: "group" }
   | { type: "channels" }
   | { type: "members" };
+
+export interface AppInfo {
+  version: string;
+  /** Whether this copy can install updates by itself. */
+  can_update: boolean;
+  reason: string | null;
+  check_on_start: boolean;
+  /** The latest update check this run, if one has finished. */
+  last_check: UpdateInfo | null;
+}
+
+export interface UpdateInfo {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  notes: string | null;
+  date: string | null;
+  can_install: boolean;
+  reason: string | null;
+}

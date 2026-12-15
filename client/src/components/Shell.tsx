@@ -2,23 +2,25 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { HELP_LINES, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
-import type { Message, Status } from "../types";
+import type { Message, Status, UpdateInfo } from "../types";
 import { BackupDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { Missed } from "./Missed";
+import { SettingsDialog } from "./SettingsDialog";
 
 interface Props {
   bridge: Bridge;
   status: Status;
 }
 
-type DialogName = "channel" | "invite" | "backup" | "rename";
+type DialogName = "channel" | "invite" | "backup" | "rename" | "settings";
 
 export function Shell({ bridge, status }: Props) {
   const [state, dispatch] = useReducer(reducer, undefined, initialState);
   const [dialog, setDialog] = useState<DialogName | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const live = useRef(state);
   live.current = state;
 
@@ -67,6 +69,17 @@ export function Shell({ bridge, status }: Props) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [bridge, loadChannels, loadMembers, loadUnread, isActive, seen]);
+
+  useEffect(() => {
+    // The startup check may have finished before this screen opened.
+    bridge.appInfo().then((i) => {
+      if (i.last_check?.available) setUpdate((u) => u ?? i.last_check);
+    });
+    const stop = bridge.onUpdate(setUpdate);
+    return () => {
+      stop.then((f) => f());
+    };
+  }, [bridge]);
 
   // --- history for the open channel -----------------------------------------------
   const loaded = activeId ? state.loaded[activeId] : true;
@@ -220,8 +233,14 @@ export function Shell({ bridge, status }: Props) {
           <button type="button" className="me-name" onClick={() => setDialog("rename")} title="Change your name">
             {me?.name ?? status.name ?? "…"}
           </button>
-          <button type="button" className="icon-button" onClick={() => setDialog("backup")}>
-            Back up key
+          <button
+            type="button"
+            className={`icon-button${update?.available ? " on" : ""}`}
+            onClick={() => setDialog("settings")}
+            title={update?.available ? `Version ${update.latest} is available` : "Settings"}
+          >
+            Settings
+            {update?.available && <span className="update-dot" aria-label="update available" />}
           </button>
         </footer>
       </nav>
@@ -322,6 +341,9 @@ export function Shell({ bridge, status }: Props) {
       )}
       {dialog === "invite" && <InviteDialog bridge={bridge} onClose={() => setDialog(null)} />}
       {dialog === "backup" && <BackupDialog bridge={bridge} onClose={() => setDialog(null)} />}
+      {dialog === "settings" && (
+        <SettingsDialog bridge={bridge} known={update} onBackup={() => setDialog("backup")} onClose={() => setDialog(null)} />
+      )}
       {dialog === "rename" && (
         <RenameDialog bridge={bridge} current={me?.name ?? ""} onClose={() => setDialog(null)} />
       )}

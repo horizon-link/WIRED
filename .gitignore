@@ -9,3 +9,4 @@ desktop/src-tauri/gen/
 *.db-shm
 *.db-wal
 .env
+/release/

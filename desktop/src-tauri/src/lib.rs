@@ -4,10 +4,12 @@
 //! below. Nothing is loaded from the internet. Links in messages open in your
 //! normal browser.
 
+mod update;
+
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -32,9 +34,14 @@ const DATA_DIR_VAR: &str = "WIRED_DATA_DIR";
 
 struct AppState {
     dir: PathBuf,
+    settings_path: PathBuf,
     node: RwLock<Node>,
     forwarder: Mutex<Option<JoinHandle<()>>>,
+    /// The latest update check, so a window opened later still sees it.
+    last_check: LastCheck,
 }
+
+type LastCheck = Arc<Mutex<Option<update::UpdateInfo>>>;
 
 type Res<T> = Result<T, String>;
 
@@ -205,6 +212,75 @@ async fn restore_identity(app: AppHandle, state: State<'_, AppState>, key: Strin
     Ok(slot.status())
 }
 
+// --- version and updates ------------------------------------------------------------
+
+#[derive(serde::Serialize)]
+struct AppInfo {
+    version: &'static str,
+    /// Whether this copy can install updates by itself, and if not, why.
+    can_update: bool,
+    reason: Option<String>,
+    check_on_start: bool,
+    last_check: Option<update::UpdateInfo>,
+}
+
+#[tauri::command]
+async fn app_info(state: State<'_, AppState>) -> Res<AppInfo> {
+    let (can_update, reason) = match update::install_kind() {
+        update::Install::Unsupported(reason) => (false, Some(reason)),
+        _ => (true, None),
+    };
+    Ok(AppInfo {
+        version: update::CURRENT,
+        can_update,
+        reason,
+        check_on_start: update::load_settings(&state.settings_path).check_on_start,
+        last_check: state.last_check.lock().unwrap().clone(),
+    })
+}
+
+#[tauri::command]
+async fn check_update(state: State<'_, AppState>) -> Res<update::UpdateInfo> {
+    let info = update::check(&update::manifest_url()).await;
+    *state.last_check.lock().unwrap() = Some(info.clone());
+    Ok(info)
+}
+
+/// Downloads and verifies the new version, then restarts into it.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Res<()> {
+    let finish = update::install(&update::manifest_url()).await?;
+    update::launch(&finish)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_check_on_start(state: State<'_, AppState>, enabled: bool) -> Res<()> {
+    update::save_settings(
+        &state.settings_path,
+        &update::Settings {
+            check_on_start: enabled,
+        },
+    )
+}
+
+/// On startup, quietly look for a newer version and tell the UI if there is one.
+fn check_in_background(app: &AppHandle, settings_path: &Path, last_check: LastCheck) {
+    if !update::load_settings(settings_path).check_on_start {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let info = update::check(&update::manifest_url()).await;
+        *last_check.lock().unwrap() = Some(info.clone());
+        if info.available {
+            let _ = app.emit("wired-update", info);
+        }
+    });
+}
+
 // --- window -------------------------------------------------------------------------
 
 fn is_app_page(url: &Url) -> bool {
@@ -279,16 +355,29 @@ pub fn run() {
             set_name,
             export_identity,
             restore_identity,
+            app_info,
+            check_update,
+            install_update,
+            set_check_on_start,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let dir = data_dir(&handle);
             let node = tauri::async_runtime::block_on(Node::open(&dir, options()))?;
             let forwarder = forward_events(&handle, &node);
+            let settings_path = handle
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| dir.clone())
+                .join("settings.json");
+            let last_check = LastCheck::default();
+            check_in_background(&handle, &settings_path, last_check.clone());
             app.manage(AppState {
                 dir,
+                settings_path,
                 node: RwLock::new(node),
                 forwarder: Mutex::new(Some(forwarder)),
+                last_check,
             });
 
             let nav = handle.clone();

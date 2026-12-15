@@ -993,3 +993,79 @@ textarea.invite-code {
 .missed-more {
   padding: 0 14px 4px;
 }
+
+/* --- settings ------------------------------------------------------------------------ */
+
+.update-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--signal);
+  box-shadow: 0 0 6px var(--signal);
+  vertical-align: middle;
+}
+
+.settings-section {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-section h3 {
+  margin: 0;
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.versions {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 2ch;
+  row-gap: 4px;
+  margin: 0;
+}
+
+.versions dt {
+  color: var(--faint);
+}
+
+.versions dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.versions dd.new {
+  color: var(--signal);
+}
+
+.release-notes {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--signal);
+  background: rgb(127 231 236 / 0.05);
+  color: var(--phosphor) !important;
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.settings-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--phosphor);
+}
+
+.check input {
+  width: auto;
+  accent-color: var(--signal);
+}

@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/horizon-link/WIRED/actions/workflows/ci.yml"><img src="https://github.com/horizon-link/WIRED/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/license-MIT-7fe7ec" alt="MIT">
-  <img src="https://img.shields.io/badge/platform-Linux-7fe7ec" alt="Linux">
+  <img src="https://img.shields.io/badge/platform-Linux%20%7C%20Windows-7fe7ec" alt="Linux and Windows">
   <img src="https://img.shields.io/badge/built%20with-Rust-b7410e" alt="Rust">
 </p>
 
@@ -27,7 +27,29 @@ Every friend's app keeps the group's history and talks directly to the others. T
 
 ![WIRED](docs/chat.png)
 
-## Run it
+## Install
+
+Download the latest version from [Releases](https://github.com/horizon-link/WIRED/releases/latest).
+
+**Linux:** extract `wired-linux-x86_64-<version>.tar.gz` and run the installer inside. It puts WIRED in `~/.local`, adds it to your app menu, and needs no root.
+
+```sh
+tar xzf wired-linux-x86_64-*.tar.gz
+cd wired-linux-x86_64-*/
+sh install.sh
+```
+
+It needs `webkit2gtk-4.1` (`sudo pacman -S webkit2gtk-4.1` on Arch-based distros). To uninstall, run `sh install.sh --remove`.
+
+**Windows:** run `wired-windows-x86_64-setup-<version>.exe`.
+
+WIRED checks for new versions when it starts and shows them in **Settings**. It only updates when you click **Update**.
+
+## Use it
+
+Create a group, then use **Invite someone** and send the invite to a friend. They paste it into **Join a group**.
+
+## Build from source
 
 On Arch-based distros (CachyOS, EndeavourOS, Arch):
 
@@ -39,15 +61,13 @@ cd WIRED/client && npm install && npm run build && cd ..
 cd desktop/src-tauri && cargo run --release
 ```
 
-Create a group, then use **Invite someone** and send the invite to a friend. They paste it into **Join a group**.
-
 To try it alone, start a second copy with its own identity and history:
 
 ```sh
 WIRED_DATA_DIR=/tmp/wired-2 cargo run --release
 ```
 
-To build installers (AppImage, .deb, .rpm), install the Tauri CLI once with `cargo install tauri-cli --locked`, then run `cargo tauri build` in `desktop/src-tauri`.
+Copies built this way don't update themselves. Making a release is described in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## How it works
 
@@ -59,7 +79,7 @@ The code lives in [`core/`](core) (Rust: sync, storage, networking), [`desktop/`
 ## Security
 
 Your identity is a key stored on your computer. Use **Back up key** to save it, because there's no server to recover it from.
-Everyone in a group has the full history, and messages are stored unencrypted on each member's disk.
+Everyone in a group keeps the full history on their own computer.
 [SECURITY.md](SECURITY.md) has the details.
 
 ## Tests

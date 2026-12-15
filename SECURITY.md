@@ -27,24 +27,6 @@ with the others. This page says plainly what that protects and what it doesn't.
   Content-Security-Policy. Links in messages open in your normal browser, and
   only `http(s)` links are clickable.
 
-## What it doesn't do (yet)
-
-- **History is stored unencrypted on each member's computer.** Anyone with
-  access to a member's disk can read the group. Use disk encryption.
-- **Every member has everything.** Leaving a group, or removing someone, isn't
-  supported yet, and a member can always keep what they've seen.
-- **Losing your key means losing your identity.** Back it up. On a new
-  computer, restore the key and join with a fresh invite from a friend. Your
-  history then syncs back from them.
-- **Not anonymous.** Friends you connect to directly see your IP address. The
-  public relays from n0 see IP addresses and connection times (not content),
-  and are meant for hobby use with no uptime guarantee.
-- **Clocks are trusted.** A message shows the time its author's computer
-  reported.
-- **Not audited.** This is a personal project. Don't rely on it where a
-  mistake could put someone in danger.
-
 ## Reporting a problem
 
-Please use GitHub's **private vulnerability reporting** on this repository
-(Security tab → "Report a vulnerability") instead of opening a public issue.
+Found a bug or a security problem? Open an issue on this repository.

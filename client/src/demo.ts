@@ -13,6 +13,7 @@ export function demoBridge(preset: string | null): Bridge {
   const messages: Message[] = [];
   const read: Record<string, number> = {};
   let seq = 0;
+  let checkOnStart = true;
   const listeners = new Set<(e: NodeEvent) => void>();
   const emit = (e: NodeEvent) => listeners.forEach((l) => l(e));
 
@@ -120,5 +121,26 @@ export function demoBridge(preset: string | null): Bridge {
       listeners.add(handler);
       return () => listeners.delete(handler);
     },
+    appInfo: async () => ({ version: "0.1.0", can_update: true, reason: null, check_on_start: checkOnStart, last_check: null }),
+    checkUpdate: async () => {
+      await new Promise((r) => setTimeout(r, 400));
+      return {
+        current: "0.1.0",
+        latest: "0.2.0",
+        available: true,
+        notes: "Images in messages and faster catch-up after being offline.",
+        date: "2026-12-20",
+        can_install: true,
+        reason: null,
+      };
+    },
+    installUpdate: async () => {
+      await new Promise((r) => setTimeout(r, 1500));
+      throw "The demo can't install updates. Use the desktop app.";
+    },
+    setCheckOnStart: async (enabled) => {
+      checkOnStart = enabled;
+    },
+    onUpdate: async () => () => undefined,
   };
 }
