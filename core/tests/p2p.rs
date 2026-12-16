@@ -28,17 +28,17 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     panic!("timed out waiting for: {what}");
 }
 
-fn general(node: &Node) -> String {
+fn chat(node: &Node) -> String {
     node.channels()
         .iter()
-        .find(|c| c.name == "general")
-        .expect("general channel")
+        .find(|c| c.name == "chat")
+        .expect("chat channel")
         .id
         .clone()
 }
 
 fn texts(node: &Node) -> Vec<String> {
-    node.messages(&general(node), None, 100)
+    node.messages(&chat(node), None, 100)
         .unwrap()
         .messages
         .into_iter()
@@ -75,15 +75,15 @@ async fn join_and_chat_both_ways() {
     assert_eq!(names.len(), 2);
     assert!(names.contains(&"ana".to_string()));
 
-    a.send(&general(&a), "hello from ana").unwrap();
+    a.send(&chat(&a), "hello from ana").unwrap();
     until("b gets it", || texts(&b) == ["hello from ana"]).await;
-    b.send(&general(&b), "hi ana").unwrap();
+    b.send(&chat(&b), "hi ana").unwrap();
     until("a gets the reply", || {
         texts(&a) == ["hello from ana", "hi ana"]
     })
     .await;
 
-    let page = a.messages(&general(&a), None, 10).unwrap();
+    let page = a.messages(&chat(&a), None, 10).unwrap();
     assert!(page.messages[0].mine);
     assert_eq!(page.messages[1].author.name, "kei");
     assert!(!page.messages[1].late);
@@ -93,21 +93,21 @@ async fn join_and_chat_both_ways() {
 async fn messages_wait_for_you_while_you_are_offline() {
     let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let (a, b) = pair(&da, &db).await;
-    b.mark_read(&general(&b)).unwrap();
+    b.mark_read(&chat(&b)).unwrap();
 
     b.shutdown().await;
     until("a sees b go offline", || {
         a.members().iter().any(|m| m.name == "kei" && !m.online)
     })
     .await;
-    a.send(&general(&a), "sent while you were away").unwrap();
-    let sent_at = a.messages(&general(&a), None, 1).unwrap().messages[0].ts;
+    a.send(&chat(&a), "sent while you were away").unwrap();
+    let sent_at = a.messages(&chat(&a), None, 1).unwrap().messages[0].ts;
 
     // B comes back (same folder, so same identity and history) and catches up.
     let b = open(db.path()).await;
     until("b catches up", || texts(&b) == ["sent while you were away"]).await;
 
-    let page = b.messages(&general(&b), None, 10).unwrap();
+    let page = b.messages(&chat(&b), None, 10).unwrap();
     assert_eq!(
         page.messages[0].ts, sent_at,
         "keeps the time it was written"
@@ -116,14 +116,11 @@ async fn messages_wait_for_you_while_you_are_offline() {
         page.first_unread.as_deref(),
         Some(page.messages[0].id.as_str())
     );
-    assert_eq!(b.unread_counts().unwrap().get(&general(&b)), Some(&1));
+    assert_eq!(b.unread_counts().unwrap().get(&chat(&b)), Some(&1));
 
-    b.mark_read(&general(&b)).unwrap();
+    b.mark_read(&chat(&b)).unwrap();
     assert!(b.unread_counts().unwrap().is_empty());
-    assert_eq!(
-        b.messages(&general(&b), None, 10).unwrap().first_unread,
-        None
-    );
+    assert_eq!(b.messages(&chat(&b), None, 10).unwrap().first_unread, None);
 }
 
 #[tokio::test]
@@ -146,7 +143,7 @@ async fn a_friend_passes_messages_along() {
     until("a knows c", || a.members().len() == 3).await;
 
     c.shutdown().await;
-    a.send(&general(&a), "for mika").unwrap();
+    a.send(&chat(&a), "for mika").unwrap();
     until("b has it", || texts(&b) == ["for mika"]).await;
     a.shutdown().await; // the author is gone too
 
@@ -155,7 +152,7 @@ async fn a_friend_passes_messages_along() {
         texts(&c) == ["for mika"]
     })
     .await;
-    let page = c.messages(&general(&c), None, 10).unwrap();
+    let page = c.messages(&chat(&c), None, 10).unwrap();
     assert_eq!(page.messages[0].author.name, "ana");
 }
 
@@ -191,7 +188,7 @@ async fn forged_invites_get_nowhere() {
     let (da, dm) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let a = open(da.path()).await;
     a.create_group("friends", "ana").unwrap();
-    a.send(&general(&a), "private").unwrap();
+    a.send(&chat(&a), "private").unwrap();
     let real = a.create_invite(24).await.unwrap();
 
     // Same group and address, but a made-up token.
@@ -241,8 +238,8 @@ async fn bad_input_is_refused_with_a_reason() {
     assert!(a.create_group("", "ana").is_err());
     a.create_group("friends", "ana").unwrap();
     assert!(a.create_group("again", "ana").is_err());
-    assert!(a.send(&general(&a), "   ").is_err());
-    assert!(a.send(&general(&a), &"x".repeat(4001)).is_err());
+    assert!(a.send(&chat(&a), "   ").is_err());
+    assert!(a.send(&chat(&a), &"x".repeat(4001)).is_err());
     assert!(a.send("nope", "hi").is_err());
     let own = a.create_invite(1).await.unwrap();
     let d2 = TempDir::new().unwrap();
@@ -252,4 +249,123 @@ async fn bad_input_is_refused_with_a_reason() {
     let twin = open(same_key_folder).await;
     assert_eq!(twin.id(), a.id());
     assert!(twin.join(&own, "ana").is_err());
+}
+
+fn find(node: &Node, name: &str) -> Option<String> {
+    node.channels()
+        .into_iter()
+        .find(|c| c.name == name)
+        .map(|c| c.id)
+}
+
+fn names(node: &Node) -> Vec<String> {
+    node.channels().into_iter().map(|c| c.name).collect()
+}
+
+/// Every byte WIRED keeps on disk for this node, to check nothing lingers.
+fn disk_contains(dir: &Path, needle: &str) -> bool {
+    std::fs::read_dir(dir).unwrap().any(|entry| {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap_or_default();
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    })
+}
+
+#[tokio::test]
+async fn admins_manage_channels() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    assert!(b.create_channel("games").is_err(), "members can't");
+    let kei = b.id().to_string();
+    assert!(
+        b.set_admin(a.id(), false).is_err(),
+        "only the owner hands out admin"
+    );
+
+    a.set_admin(&kei, true).unwrap();
+    until("b is an admin", || {
+        b.members().iter().any(|m| m.me && m.admin)
+    })
+    .await;
+    let games = b.create_channel("games").unwrap().id;
+    b.rename_channel(&chat(&b), "talk").unwrap();
+    b.order_channels(&[games.clone(), find(&b, "talk").unwrap()])
+        .unwrap();
+    until("a sees the changes", || names(&a) == ["games", "talk"]).await;
+    assert!(b.delete_group().is_err(), "admins can't delete the group");
+
+    a.set_admin(&kei, false).unwrap();
+    until("b is a member again", || {
+        b.members().iter().any(|m| m.me && !m.admin)
+    })
+    .await;
+    assert!(b.rename_channel(&games, "nope").is_err());
+}
+
+#[tokio::test]
+async fn deleting_a_channel_erases_it_everywhere() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let secret = a.create_channel("plans").unwrap().id;
+    until("b sees plans", || find(&b, "plans").is_some()).await;
+    b.send(&secret, "meet at the old station").unwrap();
+    until("a gets it", || {
+        a.messages(&secret, None, 10).unwrap().messages.len() == 1
+    })
+    .await;
+
+    assert!(
+        disk_contains(da.path(), "old station"),
+        "the check itself works"
+    );
+
+    // B is offline when the channel is deleted.
+    b.shutdown().await;
+    until("a sees b go offline", || {
+        a.members().iter().any(|m| m.name == "kei" && !m.online)
+    })
+    .await;
+    a.delete_channel(&secret).unwrap();
+    a.send(&chat(&a), "after").unwrap();
+    assert!(a.messages(&secret, None, 10).unwrap().messages.is_empty());
+
+    let b = open(db.path()).await;
+    until("b catches up", || texts(&b) == ["after"]).await;
+    until("b drops plans", || find(&b, "plans").is_none()).await;
+    assert!(b.messages(&secret, None, 10).unwrap().messages.is_empty());
+    assert!(a.delete_channel(&chat(&a)).is_err(), "keeps one channel");
+
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(!disk_contains(da.path(), "old station"));
+    assert!(!disk_contains(db.path(), "old station"));
+}
+
+#[tokio::test]
+async fn deleting_the_group_reaches_members_who_were_offline() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    a.send(&chat(&a), "remember this").unwrap();
+    until("b gets it", || texts(&b) == ["remember this"]).await;
+
+    b.shutdown().await;
+    until("a sees b go offline", || {
+        a.members().iter().any(|m| m.name == "kei" && !m.online)
+    })
+    .await;
+    a.delete_group().unwrap();
+    assert!(a.status().group.is_none());
+    assert_eq!(a.status().deleted_group.as_deref(), Some("friends"));
+
+    let b = open(db.path()).await;
+    until("b learns the group is gone", || b.status().group.is_none()).await;
+    assert_eq!(b.status().deleted_group.as_deref(), Some("friends"));
+
+    // Both can start over.
+    a.create_group("new friends", "ana").unwrap();
+    assert!(a.status().deleted_group.is_none());
+
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(!disk_contains(da.path(), "remember this"));
+    assert!(!disk_contains(db.path(), "remember this"));
 }

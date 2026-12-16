@@ -90,17 +90,10 @@ export function MessageList(props: Props) {
   return (
     <div className="stream" ref={ref} onScroll={onScroll} role="log" aria-label={`Messages in ${channelName}`}>
       <div className="stream-top">
-        {hasMore ? (
+        {hasMore && (
           <button className="ghost" onClick={onLoadOlder} disabled={loadingOlder} type="button">
             {loadingOlder ? "Loading…" : "Load older messages"}
           </button>
-        ) : (
-          loaded && (
-            <p className="stream-start">
-              This is the beginning of <strong>#{channelName}</strong>.
-              {messages.length === 0 && " Nobody has said anything yet. Say something."}
-            </p>
-          )
         )}
       </div>
 

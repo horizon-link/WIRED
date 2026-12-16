@@ -7,13 +7,12 @@ import type { Channel, Member, Message, NodeEvent, Status } from "./types";
 
 export function demoBridge(preset: string | null): Bridge {
   const me = { id: "me", name: "you" };
-  let status: Status = { id: me.id, name: null, group: null, joining: false };
+  let status: Status = { id: me.id, name: null, group: null, joining: false, deleted_group: null };
   let channels: Channel[] = [];
   let members: Member[] = [];
   const messages: Message[] = [];
   const read: Record<string, number> = {};
   let seq = 0;
-  let checkOnStart = true;
   const listeners = new Set<(e: NodeEvent) => void>();
   const emit = (e: NodeEvent) => listeners.forEach((l) => l(e));
 
@@ -34,9 +33,9 @@ export function demoBridge(preset: string | null): Bridge {
 
   function makeGroup(name: string, myName: string) {
     me.name = myName;
-    status = { id: me.id, name: myName, group: { id: "g", name, created_by: me.id }, joining: false };
-    channels = [{ id: "general", name: "general" }];
-    members = [{ id: me.id, name: myName, online: true, me: true, creator: true }];
+    status = { id: me.id, name: myName, group: { id: "g", name, created_by: me.id }, joining: false, deleted_group: null };
+    channels = [{ id: "chat", name: "chat" }];
+    members = [{ id: me.id, name: myName, online: true, me: true, creator: true, admin: false }];
   }
 
   if (preset === "away") {
@@ -45,20 +44,20 @@ export function demoBridge(preset: string | null): Bridge {
     const kei = { id: "kei", name: "kei" };
     const mika = { id: "mika", name: "mika" };
     members.push(
-      { id: kei.id, name: "kei", online: true, me: false, creator: false },
-      { id: mika.id, name: "mika", online: false, me: false, creator: false },
+      { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true },
+      { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false },
     );
     messages.push(
-      msg("general", me, "going offline for a bit, back tonight", 600),
-      msg("general", kei, "ok, see you", 598),
+      msg("chat", me, "going offline for a bit, back tonight", 600),
+      msg("chat", kei, "ok, see you", 598),
     );
     for (const c of channels) read[c.id] = seq;
     messages.push(
-      msg("general", kei, "server's been rock solid all day", 420, 400),
-      msg("general", mika, "found the fix for the fan noise on my old laptop", 300, 280),
-      msg("general", mika, "it was the thermal paste, 9 years old", 299, 279),
+      msg("chat", kei, "server's been rock solid all day", 420, 400),
+      msg("chat", mika, "found the fix for the fan noise on my old laptop", 300, 280),
+      msg("chat", mika, "it was the thermal paste, 9 years old", 299, 279),
       msg("music", kei, "new playlist for late nights: https://example.org/playlist", 240, 230),
-      msg("general", kei, "you around later?", 5),
+      msg("chat", kei, "you around later?", 5),
     );
   }
 
@@ -87,6 +86,30 @@ export function demoBridge(preset: string | null): Bridge {
       channels = [...channels, channel];
       emit({ type: "channels" });
       return channel;
+    },
+    renameChannel: async (id, name) => {
+      channels = channels.map((c) => (c.id === id ? { ...c, name } : c));
+      emit({ type: "channels" });
+    },
+    deleteChannel: async (id) => {
+      if (channels.length <= 1) throw "A group needs at least one channel.";
+      channels = channels.filter((c) => c.id !== id);
+      emit({ type: "channels" });
+    },
+    orderChannels: async (ids) => {
+      channels = ids.map((id) => channels.find((c) => c.id === id)!).filter(Boolean);
+      emit({ type: "channels" });
+    },
+    setAdmin: async (id, admin) => {
+      members = members.map((m) => (m.id === id ? { ...m, admin } : m));
+      emit({ type: "members" });
+    },
+    deleteGroup: async () => {
+      status = { ...status, group: null, deleted_group: status.group?.name ?? null };
+      channels = [];
+      members = [];
+      messages.length = 0;
+      emit({ type: "group" });
     },
     messages: async (channel, before, limit = 50) => {
       const all = messages
@@ -121,7 +144,7 @@ export function demoBridge(preset: string | null): Bridge {
       listeners.add(handler);
       return () => listeners.delete(handler);
     },
-    appInfo: async () => ({ version: "0.1.0", can_update: true, reason: null, check_on_start: checkOnStart, last_check: null }),
+    appInfo: async () => ({ version: "0.1.0", can_update: true, reason: null, last_check: null }),
     checkUpdate: async () => {
       await new Promise((r) => setTimeout(r, 400));
       return {
@@ -137,9 +160,6 @@ export function demoBridge(preset: string | null): Bridge {
     installUpdate: async () => {
       await new Promise((r) => setTimeout(r, 1500));
       throw "The demo can't install updates. Use the desktop app.";
-    },
-    setCheckOnStart: async (enabled) => {
-      checkOnStart = enabled;
     },
     onUpdate: async () => () => undefined,
   };

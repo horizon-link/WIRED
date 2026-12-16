@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { errorText, type Bridge } from "../bridge";
-import type { Status } from "../types";
+import type { Status, UpdateInfo } from "../types";
+import { UpdateRow } from "./UpdateRow";
 import { Wires } from "./Wires";
 
 type Mode = "create" | "join" | "restore";
@@ -21,6 +22,20 @@ export function Connect({ bridge, status, onChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [version, setVersion] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    bridge.appInfo().then((info) => live && setVersion(info.version));
+    bridge
+      .checkUpdate()
+      .then((info) => live && info.available && setUpdate(info))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [bridge]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -32,7 +47,7 @@ export function Connect({ bridge, status, onChange }: Props) {
       if (mode === "restore") {
         await bridge.restoreIdentity(key);
         setKey("");
-        setNotice("Key restored. Now join with an invite from a friend, and your history comes back from them.");
+        setNotice("Key restored. Join with a new invite and your history will come back.");
         setMode("join");
       }
       onChange();
@@ -56,7 +71,7 @@ export function Connect({ bridge, status, onChange }: Props) {
           <h1 className="brand" data-text="WIRED">
             WIRED
           </h1>
-          <p>Private channels for you and your people.</p>
+          <p>Private chat for you and your friends.</p>
         </div>
       </section>
 
@@ -64,11 +79,7 @@ export function Connect({ bridge, status, onChange }: Props) {
         {status.joining ? (
           <div className="waiting" role="status">
             <h2>Joining…</h2>
-            <p>
-              Your invite is saved. WIRED will finish joining by itself the next time you and the person who invited
-              you are online at the same time.
-            </p>
-            <p className="field-hint">You can leave this window open or come back later.</p>
+            <p>You'll be in as soon as the person who invited you is online.</p>
             <span className="pulse" aria-hidden="true" />
           </div>
         ) : (
@@ -83,13 +94,15 @@ export function Connect({ bridge, status, onChange }: Props) {
             </div>
 
             {notice && mode === "join" && <p className="setup-note">{notice}</p>}
+            {status.deleted_group && !notice && (
+              <p className="setup-note">The group {status.deleted_group} was deleted by its owner.</p>
+            )}
 
             <form onSubmit={submit} className="connect-form">
               {mode !== "restore" && (
                 <label>
                   Your name
                   <input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} required autoFocus />
-                  <span className="field-hint">What your friends will see. You can change it later.</span>
                 </label>
               )}
 
@@ -128,7 +141,7 @@ export function Connect({ bridge, status, onChange }: Props) {
                     required
                     autoFocus
                   />
-                  <span className="field-hint">The key you saved from Back up key on your old computer.</span>
+                  <span className="field-hint">From Back up key, on your old computer.</span>
                 </label>
               )}
 
@@ -147,6 +160,12 @@ export function Connect({ bridge, status, onChange }: Props) {
               )}
             </form>
           </>
+        )}
+        {version && (
+          <div className="connect-update">
+            <p className="connect-version">Version {version}</p>
+            {update && <UpdateRow bridge={bridge} update={update} />}
+          </div>
         )}
       </section>
     </main>

@@ -37,7 +37,7 @@ use crate::{
         parse_key,
     },
     state::{ChannelInfo, GroupInfo, GroupState, token_hash},
-    store::{Store, StoredEvent},
+    store::{ErasedSlot, Outgoing, Store, StoredEvent},
 };
 
 /// Identifies the WIRED sync protocol during the connection handshake.
@@ -50,6 +50,10 @@ const PEER_QUEUE: usize = 1024;
 /// marked as delivered late.
 const LATE_AFTER_MS: i64 = 60_000;
 const TICKET_PREFIX: &str = "wired1";
+/// The channel every new group starts with.
+const FIRST_CHANNEL: &str = "chat";
+/// Kept after a group is deleted, so members who were offline learn about it.
+const TOMBSTONE: &str = "tombstone:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -113,7 +117,10 @@ pub struct Member {
     pub name: String,
     pub online: bool,
     pub me: bool,
+    /// Created the group: can manage everything, and delete it.
     pub creator: bool,
+    /// Made an admin by the owner: can manage channels.
+    pub admin: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -123,6 +130,8 @@ pub struct Status {
     pub group: Option<GroupInfo>,
     /// Waiting to reach the person who invited us.
     pub joining: bool,
+    /// The name of a group that was just deleted by its owner.
+    pub deleted_group: Option<String>,
 }
 
 /// Pushed to the UI as things change.
@@ -149,6 +158,9 @@ enum Frame {
     },
     Events {
         events: Vec<SignedEvent>,
+        /// Slots erased on purpose (deleted channels). Older apps ignore this.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        erased: Vec<ErasedSlot>,
     },
 }
 
@@ -394,6 +406,7 @@ impl Node {
             name,
             group: state.group.clone(),
             joining: state.group.is_none() && inner.pending_join().is_some(),
+            deleted_group: inner.store.get("deleted_group").ok().flatten(),
         }
     }
 
@@ -409,6 +422,7 @@ impl Node {
         }
         let group_name = clean_name(group_name, "The group name")?;
         let my_name = clean_name(my_name, "Your name")?;
+        inner.store.delete("deleted_group")?;
         inner.store.set("group", &random_hex(16))?;
         inner.store.set("my_name", &my_name)?;
         inner.write(Body::Genesis {
@@ -417,7 +431,7 @@ impl Node {
         })?;
         inner.write(Body::Channel {
             channel: random_hex(8),
-            name: "general".into(),
+            name: FIRST_CHANNEL.into(),
         })?;
         inner
             .state
@@ -483,6 +497,14 @@ impl Node {
         if inviter == inner.me {
             bail!("That's your own invite. Send it to someone else.");
         }
+        if inner
+            .store
+            .get(&format!("{TOMBSTONE}{}", ticket.group))?
+            .is_some()
+        {
+            bail!("That group was deleted.");
+        }
+        inner.store.delete("deleted_group")?;
         inner.store.set("group", &ticket.group)?;
         inner.store.set("my_name", &my_name)?;
         inner.save_addr(&ticket.inviter);
@@ -514,6 +536,96 @@ impl Node {
     }
 
     pub fn create_channel(&self, name: &str) -> anyhow::Result<ChannelInfo> {
+        self.0.require_manager()?;
+        let name = self.channel_name(name, None)?;
+        let channel = random_hex(8);
+        self.0.write(Body::Channel {
+            channel: channel.clone(),
+            name: name.clone(),
+        })?;
+        Ok(ChannelInfo { id: channel, name })
+    }
+
+    pub fn rename_channel(&self, channel: &str, name: &str) -> anyhow::Result<()> {
+        self.0.require_manager()?;
+        self.require_channel(channel)?;
+        let name = self.channel_name(name, Some(channel))?;
+        self.0.write(Body::RenameChannel {
+            channel: channel.into(),
+            name,
+        })?;
+        Ok(())
+    }
+
+    /// Erases the channel and its messages for everyone.
+    pub fn delete_channel(&self, channel: &str) -> anyhow::Result<()> {
+        self.0.require_manager()?;
+        self.require_channel(channel)?;
+        if self.channels().len() <= 1 {
+            bail!("A group needs at least one channel.");
+        }
+        self.0.write(Body::DeleteChannel {
+            channel: channel.into(),
+        })?;
+        Ok(())
+    }
+
+    /// Sets the channel list's order. `channels` must list every channel once.
+    pub fn order_channels(&self, channels: &[String]) -> anyhow::Result<()> {
+        self.0.require_manager()?;
+        let mut current: Vec<String> = self.channels().into_iter().map(|c| c.id).collect();
+        let mut wanted = channels.to_vec();
+        current.sort();
+        wanted.sort();
+        if current != wanted {
+            bail!("The channel list changed. Try again.");
+        }
+        self.0.write(Body::OrderChannels {
+            channels: channels.to_vec(),
+        })?;
+        Ok(())
+    }
+
+    /// Makes a member an admin, or takes it back. Only the owner can.
+    pub fn set_admin(&self, member: &str, admin: bool) -> anyhow::Result<()> {
+        {
+            let state = self.0.state.lock().unwrap();
+            if !state.is_owner(&self.0.me) {
+                bail!("Only the owner can change admins.");
+            }
+            if !state.is_member(member) {
+                bail!("They're not in this group.");
+            }
+            if state.is_owner(member) {
+                bail!("The owner is always in charge.");
+            }
+        }
+        self.0.write(Body::Role {
+            member: member.into(),
+            admin,
+        })?;
+        Ok(())
+    }
+
+    /// Erases the whole group for everyone. Only the owner can.
+    pub fn delete_group(&self) -> anyhow::Result<()> {
+        if !self.0.state.lock().unwrap().is_owner(&self.0.me) {
+            bail!("Only the owner can delete the group.");
+        }
+        self.0.write(Body::DeleteGroup)?;
+        Ok(())
+    }
+
+    fn require_channel(&self, channel: &str) -> anyhow::Result<()> {
+        if self.channels().iter().any(|c| c.id == channel) {
+            Ok(())
+        } else {
+            bail!("That channel doesn't exist anymore.")
+        }
+    }
+
+    /// Checks and tidies a channel name. `except` is the channel being renamed.
+    fn channel_name(&self, name: &str, except: Option<&str>) -> anyhow::Result<String> {
         let name = name.trim().to_lowercase().replace(' ', "-");
         let ok = !name.is_empty()
             && name.len() <= MAX_NAME_CHARS
@@ -521,17 +633,16 @@ impl Node {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
         if !ok {
-            bail!("Channel names use a-z, 0-9 and dashes, up to {MAX_NAME_CHARS} characters.");
+            bail!("Use a-z, 0-9 and dashes, up to {MAX_NAME_CHARS} characters.");
         }
-        if self.channels().iter().any(|c| c.name == name) {
-            bail!("There's already a channel called {name}.");
+        if self
+            .channels()
+            .iter()
+            .any(|c| c.name == name && Some(c.id.as_str()) != except)
+        {
+            bail!("There's already a #{name}.");
         }
-        let channel = random_hex(8);
-        self.0.write(Body::Channel {
-            channel: channel.clone(),
-            name: name.clone(),
-        })?;
-        Ok(ChannelInfo { id: channel, name })
+        Ok(name)
     }
 
     pub fn send(&self, channel: &str, text: &str) -> anyhow::Result<MessageView> {
@@ -573,6 +684,7 @@ impl Node {
                 online: *id == inner.me || peers.contains_key(id),
                 me: *id == inner.me,
                 creator: creator.as_deref() == Some(id.as_str()),
+                admin: state.admins.contains(id),
             })
             .collect()
     }
@@ -656,6 +768,14 @@ impl Node {
 }
 
 impl Inner {
+    fn require_manager(&self) -> anyhow::Result<()> {
+        if self.state.lock().unwrap().can_manage(&self.me) {
+            Ok(())
+        } else {
+            bail!("Only the owner and admins can do that.")
+        }
+    }
+
     fn emit(&self, event: NodeEvent) {
         let _ = self.events.send(event);
     }
@@ -738,6 +858,11 @@ impl Inner {
         if state.is_member(&self.me) {
             let _ = self.store.delete("pending_join");
         }
+        for channel in &state.deleted_channels {
+            if matches!(self.store.erase_channel(channel), Ok(n) if n > 0) {
+                let _ = self.store.delete(&format!("read:{channel}"));
+            }
+        }
         *self.state.lock().unwrap() = state;
     }
 
@@ -767,6 +892,7 @@ impl Inner {
         for peer in peers {
             self.push_author(&peer, &self.me);
         }
+        self.finish_if_deleted();
         Ok(event)
     }
 
@@ -800,16 +926,22 @@ impl Inner {
             (p.have.get(author).copied().unwrap_or(0), p.tx.clone())
         };
         loop {
-            let events = self
+            let rows = self
                 .store
                 .by_author_after(author, after, BATCH)
                 .unwrap_or_default();
-            let Some(last) = events.last() else { break };
-            let last_seq = serde_json::from_str::<Payload>(&last.payload)
-                .map(|p| p.seq)
-                .unwrap_or(after);
-            let full = events.len() == BATCH;
-            if tx.try_send(Frame::Events { events }).is_err() {
+            let Some(&(last_seq, _)) = rows.last() else {
+                break;
+            };
+            let full = rows.len() == BATCH;
+            let (mut events, mut erased) = (Vec::new(), Vec::new());
+            for (_, row) in rows {
+                match row {
+                    Outgoing::Event(e) => events.push(e),
+                    Outgoing::Erased(slot) => erased.push(slot),
+                }
+            }
+            if tx.try_send(Frame::Events { events, erased }).is_err() {
                 // The peer is far behind or gone. Drop the connection;
                 // reconnecting starts a clean catch-up.
                 if let Some(p) = self.peers.lock().unwrap().get(peer) {
@@ -835,18 +967,36 @@ impl Inner {
         }
         let author = event.payload.author.clone();
         let seq = event.payload.seq;
-        let fresh = matches!(self.store.insert(&event, now_ms()), Ok(true));
-        if let Some(p) = self.peers.lock().unwrap().get_mut(from) {
-            let have = p.have.entry(author.clone()).or_insert(0);
-            if seq == *have + 1 {
-                *have = seq;
-            }
-        }
+        let erasable = matches!(
+            event.payload.body,
+            Body::Message { .. } | Body::Channel { .. } | Body::RenameChannel { .. }
+        );
+        let deleted = erasable
+            && event
+                .payload
+                .body
+                .channel()
+                .is_some_and(|c| self.state.lock().unwrap().deleted_channels.contains(c));
+        // Something from a deleted channel: keep only that the slot exists.
+        let fresh = if deleted {
+            let slot = ErasedSlot {
+                author: author.clone(),
+                seq,
+                id: event.id.clone(),
+                channel: event.payload.body.channel().unwrap_or_default().to_string(),
+            };
+            matches!(self.store.insert_erased(&slot, now_ms()), Ok(true))
+        } else {
+            matches!(self.store.insert(&event, now_ms()), Ok(true))
+        };
+        self.peer_has(from, &author, seq);
         if !fresh {
             return;
         }
 
-        if matches!(event.payload.body, Body::Message { .. }) {
+        if deleted {
+            // nothing to show
+        } else if matches!(event.payload.body, Body::Message { .. }) {
             let row = StoredEvent {
                 rid: 0,
                 event,
@@ -862,7 +1012,40 @@ impl Inner {
             self.emit(NodeEvent::Members);
         }
 
-        // Pass it on to everyone else who's connected.
+        self.pass_on(from, &author);
+        self.finish_if_deleted();
+    }
+
+    /// A peer tells us a slot was erased. Only believed for deleted channels,
+    /// and a real event for the same slot always wins over it.
+    fn ingest_erased(&self, slot: ErasedSlot, from: &str) {
+        if !self
+            .state
+            .lock()
+            .unwrap()
+            .deleted_channels
+            .contains(&slot.channel)
+        {
+            return;
+        }
+        let fresh = matches!(self.store.insert_erased(&slot, now_ms()), Ok(true));
+        self.peer_has(from, &slot.author, slot.seq);
+        if fresh {
+            self.pass_on(from, &slot.author);
+        }
+    }
+
+    fn peer_has(&self, peer: &str, author: &str, seq: u64) {
+        if let Some(p) = self.peers.lock().unwrap().get_mut(peer) {
+            let have = p.have.entry(author.to_string()).or_insert(0);
+            if seq == *have + 1 {
+                *have = seq;
+            }
+        }
+    }
+
+    /// Sends what `author` wrote to everyone connected except `from`.
+    fn pass_on(&self, from: &str, author: &str) {
         let others: Vec<String> = self
             .peers
             .lock()
@@ -872,8 +1055,59 @@ impl Inner {
             .cloned()
             .collect();
         for peer in others {
-            self.push_author(&peer, &author);
+            self.push_author(&peer, author);
         }
+    }
+
+    /// After the owner deletes the group: erase everything, keeping only the
+    /// signed deletion so members who were offline learn about it later.
+    fn finish_if_deleted(&self) {
+        let (deleted, name, owner) = {
+            let state = self.state.lock().unwrap();
+            (
+                state.deleted,
+                state.group.as_ref().map(|g| g.name.clone()),
+                state.group.as_ref().map(|g| g.created_by.clone()),
+            )
+        };
+        let (true, Some(group), Some(owner)) = (deleted, self.group_id(), owner) else {
+            return;
+        };
+        let Some(proof) = self
+            .store
+            .control_events()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|e| e.event.payload.author == owner && e.event.payload.body == Body::DeleteGroup)
+        else {
+            return;
+        };
+        let _ = self.store.wipe(TOMBSTONE);
+        if let Ok(json) = serde_json::to_string(&proof.event.signed) {
+            let _ = self.store.set(&format!("{TOMBSTONE}{group}"), &json);
+        }
+        let _ = self.store.set("deleted_group", &name.unwrap_or_default());
+        *self.state.lock().unwrap() = GroupState::default();
+
+        // Give queued frames a moment to go out, then hang up.
+        let peers: Vec<Connection> = self
+            .peers
+            .lock()
+            .unwrap()
+            .values()
+            .map(|p| p.conn.clone())
+            .collect();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                for conn in peers {
+                    conn.close(4u32.into(), b"group deleted");
+                }
+            });
+        }
+        self.emit(NodeEvent::Group);
+        self.emit(NodeEvent::Channels);
+        self.emit(NodeEvent::Members);
     }
 
     /// Connects to members we're not connected to (and, while joining, the inviter).
@@ -935,13 +1169,41 @@ impl Inner {
         token: Option<String>,
     ) -> anyhow::Result<()> {
         let remote = key_hex(&conn.remote_id());
-        let group = self.group_id().ok_or_else(|| anyhow!("not in a group"))?;
         let (mut send, mut recv) = if i_dialed {
             conn.open_bi().await?
         } else {
             conn.accept_bi().await?
         };
 
+        // Someone still in a group we deleted: tell them, then hang up.
+        let first = if i_dialed {
+            None
+        } else {
+            let frame = read_frame(&mut recv).await?;
+            if let Frame::Hello { group, .. } = &frame
+                && let Some(proof) = self
+                    .store
+                    .get(&format!("{TOMBSTONE}{group}"))?
+                    .and_then(|json| serde_json::from_str::<SignedEvent>(&json).ok())
+            {
+                write_frame(
+                    &mut send,
+                    &Frame::Events {
+                        events: vec![proof],
+                        erased: Vec::new(),
+                    },
+                )
+                .await?;
+                send.finish()?;
+                tokio::time::timeout(Duration::from_secs(5), conn.closed())
+                    .await
+                    .ok();
+                return Ok(());
+            }
+            Some(frame)
+        };
+
+        let group = self.group_id().ok_or_else(|| anyhow!("not in a group"))?;
         let mine = Frame::Hello {
             v: PROTOCOL_VERSION,
             group: group.clone(),
@@ -949,12 +1211,26 @@ impl Inner {
             have: self.store.version_vector()?,
             addrs: self.known_addrs(),
         };
-        let theirs = if i_dialed {
-            write_frame(&mut send, &mine).await?;
-            read_frame(&mut recv).await?
-        } else {
-            read_frame(&mut recv).await?
+        let theirs = match first {
+            Some(frame) => frame,
+            None => {
+                write_frame(&mut send, &mine).await?;
+                read_frame(&mut recv).await?
+            }
         };
+        if let Frame::Events { events, .. } = theirs {
+            // They deleted the group. Only the deletion itself is accepted here.
+            for signed in events {
+                if signed
+                    .verify()
+                    .is_ok_and(|e| e.payload.body == Body::DeleteGroup)
+                {
+                    self.ingest(signed, &remote);
+                }
+            }
+            conn.close(0u32.into(), b"bye");
+            return Ok(());
+        }
         let Frame::Hello {
             v,
             group: their_group,
@@ -1041,9 +1317,12 @@ impl Inner {
 
         let result = loop {
             match read_frame(&mut recv).await {
-                Ok(Frame::Events { events }) => {
+                Ok(Frame::Events { events, erased }) => {
                     for event in events {
                         self.ingest(event, &remote);
+                    }
+                    for slot in erased {
+                        self.ingest_erased(slot, &remote);
                     }
                 }
                 Ok(Frame::Hello { .. }) => {}

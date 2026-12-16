@@ -278,6 +278,19 @@ label {
   border-bottom-color: var(--signal);
 }
 
+.connect-update {
+  display: grid;
+  gap: 8px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.connect-version {
+  margin: 0;
+  color: var(--faint);
+  font-size: 12px;
+}
+
 .connect-form {
   display: grid;
   gap: 16px;
@@ -1014,42 +1027,16 @@ textarea.invite-code {
   border-bottom: 1px solid var(--line);
 }
 
+.settings-section:last-of-type {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
 .settings-section h3 {
   margin: 0;
   font-weight: 500;
   font-size: 13px;
   color: var(--dim);
-}
-
-.versions {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  column-gap: 2ch;
-  row-gap: 4px;
-  margin: 0;
-}
-
-.versions dt {
-  color: var(--faint);
-}
-
-.versions dd {
-  margin: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.versions dd.new {
-  color: var(--signal);
-}
-
-.release-notes {
-  margin: 0;
-  padding: 8px 10px;
-  border-left: 2px solid var(--signal);
-  background: rgb(127 231 236 / 0.05);
-  color: var(--phosphor) !important;
-  font-size: 13px;
-  white-space: pre-wrap;
 }
 
 .settings-actions {
@@ -1058,14 +1045,113 @@ textarea.invite-code {
   flex-wrap: wrap;
 }
 
-.check {
+.settings-section h3 .muted {
+  color: var(--faint);
+}
+
+.update-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.update-row p {
+  margin: 0;
+  color: var(--signal);
+}
+
+.update-row a {
+  color: var(--dim);
+  font-size: 12px;
+  text-underline-offset: 3px;
+}
+
+.update-row a:hover {
   color: var(--phosphor);
 }
 
-.check input {
-  width: auto;
-  accent-color: var(--signal);
+.danger {
+  background: var(--blood);
+  border: 1px solid var(--blood);
+  color: #fff;
+  padding: 9px 16px;
+}
+
+.danger:hover:not(:disabled) {
+  background: #f04a60;
+}
+
+.ghost.danger-text {
+  color: #f3a6b1;
+}
+
+.ghost.danger-text:hover:not(:disabled) {
+  color: #fff;
+  border-color: var(--blood);
+}
+
+.push-left {
+  margin-right: auto;
+}
+
+/* --- channel and member management ------------------------------------------ */
+
+.channel-item {
+  position: relative;
+}
+
+.channel-item[draggable="true"] .channel {
+  cursor: grab;
+}
+
+.channel-item.dragging {
+  opacity: 0.4;
+}
+
+.channel-edit,
+.member-action {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  color: var(--faint);
+  font-size: 11px;
+  opacity: 0;
+}
+
+.channel-item[draggable="true"]:hover .badge {
+  visibility: hidden;
+}
+
+.channel-edit {
+  z-index: 1;
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.channel-item:hover .channel-edit,
+.channel-edit:focus-visible,
+.member:hover .member-action,
+.member-action:focus-visible {
+  opacity: 1;
+}
+
+.channel-edit:hover,
+.member-action:hover {
+  color: var(--signal);
+}
+
+.member {
+  position: relative;
+}
+
+.member-action {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  background: var(--panel);
+  white-space: nowrap;
 }

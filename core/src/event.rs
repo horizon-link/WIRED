@@ -16,6 +16,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 pub const MAX_TEXT_CHARS: usize = 4000;
 pub const MAX_NAME_CHARS: usize = 32;
+pub const MAX_CHANNELS: usize = 200;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -48,6 +49,25 @@ pub enum Body {
         channel: String,
         text: String,
     },
+    /// The owner makes a member an admin, or takes it back.
+    Role {
+        member: String,
+        admin: bool,
+    },
+    RenameChannel {
+        channel: String,
+        name: String,
+    },
+    /// Erases the channel and all its messages on every member's computer.
+    DeleteChannel {
+        channel: String,
+    },
+    /// The channel list's order, top to bottom.
+    OrderChannels {
+        channels: Vec<String>,
+    },
+    /// The owner erases the whole group on every member's computer.
+    DeleteGroup,
     /// A kind from a newer version. Kept and forwarded, not shown.
     #[serde(other)]
     Unknown,
@@ -62,13 +82,21 @@ impl Body {
             Body::Join { .. } => "join",
             Body::Channel { .. } => "channel",
             Body::Message { .. } => "message",
+            Body::Role { .. } => "role",
+            Body::RenameChannel { .. } => "rename_channel",
+            Body::DeleteChannel { .. } => "delete_channel",
+            Body::OrderChannels { .. } => "order_channels",
+            Body::DeleteGroup => "delete_group",
             Body::Unknown => "unknown",
         }
     }
 
     pub fn channel(&self) -> Option<&str> {
         match self {
-            Body::Message { channel, .. } | Body::Channel { channel, .. } => Some(channel),
+            Body::Message { channel, .. }
+            | Body::Channel { channel, .. }
+            | Body::RenameChannel { channel, .. }
+            | Body::DeleteChannel { channel } => Some(channel),
             _ => None,
         }
     }
@@ -133,9 +161,14 @@ fn within_limits(body: &Body) -> bool {
     match body {
         Body::Genesis { group_name, name } => short(group_name) && short(name),
         Body::Profile { name } | Body::Join { name, .. } => short(name),
-        Body::Channel { name, .. } => short(name),
+        Body::Channel { name, .. } | Body::RenameChannel { name, .. } => short(name),
         Body::Message { text, .. } => text.chars().count() <= MAX_TEXT_CHARS,
-        Body::Invite { .. } | Body::Unknown => true,
+        Body::Role { member, .. } => member.len() <= 64,
+        Body::DeleteChannel { channel } => channel.len() <= 64,
+        Body::OrderChannels { channels } => {
+            channels.len() <= MAX_CHANNELS && channels.iter().all(|c| c.len() <= 64)
+        }
+        Body::Invite { .. } | Body::DeleteGroup | Body::Unknown => true,
     }
 }
 

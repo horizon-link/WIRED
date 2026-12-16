@@ -1,8 +1,13 @@
 //! Local storage. Each device keeps its own full copy of the group's events.
+//!
+//! Erasing (a deleted channel, a deleted group) wipes an event's content but,
+//! for channels, keeps a stub with its author and number. The stub tells peers
+//! "this slot is gone on purpose", so they don't keep asking for it.
 
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::event::{Event, SignedEvent};
 
@@ -19,6 +24,24 @@ pub struct StoredEvent {
     /// When this device received it, in unix milliseconds.
     pub received_at: i64,
 }
+
+/// An erased event: who wrote it, its number, and the channel it was in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct ErasedSlot {
+    pub author: String,
+    pub seq: u64,
+    pub id: String,
+    pub channel: String,
+}
+
+/// What we send a peer for one slot of an author's events.
+#[derive(Clone, Debug)]
+pub enum Outgoing {
+    Event(SignedEvent),
+    Erased(ErasedSlot),
+}
+
+const ERASED: &str = "erased";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -42,6 +65,7 @@ impl Store {
     fn init(conn: Connection) -> Result<Self, StoreError> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA secure_delete = ON;
              CREATE TABLE IF NOT EXISTS events (
                  rid         INTEGER PRIMARY KEY,
                  id          TEXT    NOT NULL UNIQUE,
@@ -68,15 +92,22 @@ impl Store {
     pub fn insert(&self, event: &Event, received_at: i64) -> Result<bool, StoreError> {
         let db = self.db.lock().unwrap();
         let p = &event.payload;
-        let existing: Option<String> = db
+        let existing: Option<(String, String)> = db
             .query_row(
-                "SELECT id FROM events WHERE author = ?1 AND seq = ?2",
+                "SELECT id, kind FROM events WHERE author = ?1 AND seq = ?2",
                 params![p.author, p.seq as i64],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         match existing {
-            Some(id) if id == event.id => return Ok(false),
+            Some((id, _)) if id == event.id => return Ok(false),
+            // A stub someone made up for a slot that holds a real event.
+            Some((_, kind)) if kind == ERASED => {
+                db.execute(
+                    "DELETE FROM events WHERE author = ?1 AND seq = ?2",
+                    params![p.author, p.seq as i64],
+                )?;
+            }
             Some(_) => return Err(StoreError::Conflict),
             None => {}
         }
@@ -96,6 +127,50 @@ impl Store {
             ],
         )?;
         Ok(true)
+    }
+
+    /// Records an erased slot. `Ok(false)` if the slot was already filled.
+    pub fn insert_erased(&self, slot: &ErasedSlot, received_at: i64) -> Result<bool, StoreError> {
+        let db = self.db.lock().unwrap();
+        let added = db.execute(
+            "INSERT OR IGNORE INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, '', '', ?6)",
+            params![
+                slot.id,
+                slot.author,
+                slot.seq as i64,
+                ERASED,
+                slot.channel,
+                received_at
+            ],
+        )?;
+        Ok(added > 0)
+    }
+
+    /// Wipes everything written in `channel`. Returns how many events it erased.
+    pub fn erase_channel(&self, channel: &str) -> Result<usize, StoreError> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute(
+            "UPDATE events SET kind = ?1, payload = '', sig = ''
+             WHERE channel = ?2 AND kind IN ('message', 'channel', 'rename_channel')",
+            params![ERASED, channel],
+        )?;
+        if n > 0 {
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        Ok(n)
+    }
+
+    /// Erases every event and setting, except the keys starting with `keep`.
+    pub fn wipe(&self, keep: &str) -> Result<(), StoreError> {
+        let db = self.db.lock().unwrap();
+        db.execute("DELETE FROM events", [])?;
+        db.execute(
+            "DELETE FROM kv WHERE NOT (k >= ?1 AND k < ?2)",
+            params![keep, format!("{keep}\u{10FFFF}")],
+        )?;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+        Ok(())
     }
 
     pub fn next_seq(&self, author: &str) -> Result<u64, StoreError> {
@@ -127,22 +202,34 @@ impl Store {
         Ok(vector)
     }
 
-    /// Events by `author` numbered above `after`, oldest first.
+    /// Events by `author` numbered above `after`, oldest first, with their numbers.
     pub fn by_author_after(
         &self,
         author: &str,
         after: u64,
         limit: usize,
-    ) -> Result<Vec<SignedEvent>, StoreError> {
+    ) -> Result<Vec<(u64, Outgoing)>, StoreError> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT payload, sig FROM events WHERE author = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            "SELECT seq, kind, id, channel, payload, sig FROM events
+             WHERE author = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![author, after as i64, limit as i64], |r| {
-            Ok(SignedEvent {
-                payload: r.get(0)?,
-                sig: r.get(1)?,
-            })
+            let seq = r.get::<_, i64>(0)? as u64;
+            let out = if r.get::<_, String>(1)? == ERASED {
+                Outgoing::Erased(ErasedSlot {
+                    author: author.to_string(),
+                    seq,
+                    id: r.get(2)?,
+                    channel: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                })
+            } else {
+                Outgoing::Event(SignedEvent {
+                    payload: r.get(4)?,
+                    sig: r.get(5)?,
+                })
+            };
+            Ok((seq, out))
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -178,7 +265,7 @@ impl Store {
     /// Everything except messages: small, and what group state is built from.
     pub fn control_events(&self) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
-            "SELECT rid, payload, sig, received_at FROM events WHERE kind != 'message' ORDER BY ts, id",
+            "SELECT rid, payload, sig, received_at FROM events WHERE kind NOT IN ('message', 'erased') ORDER BY ts, id",
             [],
         )
     }
@@ -333,5 +420,88 @@ mod tests {
             .messages("c", Some((page[1].event.payload.ts, &page[1].event.id)), 10)
             .unwrap();
         assert_eq!(older.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod erase_tests {
+    use super::*;
+    use crate::event::{Body, FORMAT_VERSION, Payload, key_hex};
+    use iroh::SecretKey;
+
+    fn message(key: &SecretKey, seq: u64, channel: &str) -> Event {
+        SignedEvent::create(
+            key,
+            &Payload {
+                v: FORMAT_VERSION,
+                group: "g".into(),
+                author: key_hex(&key.public()),
+                seq,
+                ts: seq as i64,
+                body: Body::Message {
+                    channel: channel.into(),
+                    text: "secret".into(),
+                },
+            },
+        )
+        .verify()
+        .unwrap()
+    }
+
+    #[test]
+    fn erasing_a_channel_keeps_the_numbering_but_not_the_text() {
+        let store = Store::in_memory().unwrap();
+        let key = SecretKey::generate();
+        let author = key_hex(&key.public());
+        store.insert(&message(&key, 1, "keep"), 0).unwrap();
+        store.insert(&message(&key, 2, "gone"), 0).unwrap();
+        store.insert(&message(&key, 3, "keep"), 0).unwrap();
+        assert_eq!(store.erase_channel("gone").unwrap(), 1);
+
+        assert_eq!(store.messages("gone", None, 10).unwrap().len(), 0);
+        assert_eq!(store.messages("keep", None, 10).unwrap().len(), 2);
+        assert_eq!(store.version_vector().unwrap()[&author], 3);
+        let out = store.by_author_after(&author, 0, 10).unwrap();
+        assert!(matches!(&out[1], (2, Outgoing::Erased(slot)) if slot.channel == "gone"));
+        let db = store.db.lock().unwrap();
+        let leftover: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE payload LIKE '%secret%' AND channel = 'gone'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftover, 0);
+    }
+
+    #[test]
+    fn a_made_up_stub_gives_way_to_the_real_event() {
+        let store = Store::in_memory().unwrap();
+        let key = SecretKey::generate();
+        let real = message(&key, 1, "keep");
+        let fake = ErasedSlot {
+            author: key_hex(&key.public()),
+            seq: 1,
+            id: "made-up".into(),
+            channel: "gone".into(),
+        };
+        assert!(store.insert_erased(&fake, 0).unwrap());
+        assert!(store.insert(&real, 0).unwrap());
+        assert_eq!(store.messages("keep", None, 10).unwrap().len(), 1);
+        // and a stub can't overwrite a real event
+        assert!(!store.insert_erased(&fake, 0).unwrap());
+    }
+
+    #[test]
+    fn wipe_keeps_only_what_it_is_told_to() {
+        let store = Store::in_memory().unwrap();
+        let key = SecretKey::generate();
+        store.insert(&message(&key, 1, "c"), 0).unwrap();
+        store.set("group", "g").unwrap();
+        store.set("tombstone:g", "x").unwrap();
+        store.wipe("tombstone:").unwrap();
+        assert!(store.version_vector().unwrap().is_empty());
+        assert_eq!(store.get("group").unwrap(), None);
+        assert_eq!(store.get("tombstone:g").unwrap().as_deref(), Some("x"));
     }
 }

@@ -5,6 +5,26 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Admins. The owner can make members admins and take it back. Admins manage channels; only the owner can delete the group.
+- Rename, delete and drag to reorder channels. Deleting a channel erases it and its messages on everyone's computer, including people who were offline.
+- The owner can delete the whole group. It's erased on every member's computer, even for those who come back online later.
+
+### Changed
+
+- New groups start with a channel called "chat".
+- Simpler update section in Settings: your version, and an Update button when there's a new one.
+- The first screen shows your version, and offers new versions there too.
+- Shorter, plainer text throughout the app.
+- Only the owner and admins can create channels.
+
+### Removed
+
+- The menu bar at the top of the window.
+- Alt+↑/↓ to switch channels.
+- The "Check for updates when WIRED starts" option. WIRED always checks at startup and when you open Settings.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

@@ -13,7 +13,10 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
     <dialog
       ref={ref}
       className="dialog"
-      onClose={onClose}
+      onClose={() => {
+        // React's dev mode closes and reopens on mount; only a real close counts.
+        if (!ref.current?.open) onClose();
+      }}
       onClick={(e) => {
         if (e.target === ref.current) onClose(); // click on the backdrop
       }}

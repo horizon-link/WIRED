@@ -8,6 +8,13 @@ export interface Bridge {
   createInvite(hours: number): Promise<string>;
   channels(): Promise<Channel[]>;
   createChannel(name: string): Promise<Channel>;
+  renameChannel(channel: string, name: string): Promise<void>;
+  /** Erases the channel and its messages for everyone. */
+  deleteChannel(channel: string): Promise<void>;
+  orderChannels(channels: string[]): Promise<void>;
+  setAdmin(member: string, admin: boolean): Promise<void>;
+  /** Erases the whole group for everyone. Owner only. */
+  deleteGroup(): Promise<void>;
   messages(channel: string, before?: { ts: number; id: string }, limit?: number): Promise<MessagePage>;
   send(channel: string, text: string): Promise<Message>;
   members(): Promise<Member[]>;
@@ -21,7 +28,6 @@ export interface Bridge {
   checkUpdate(): Promise<UpdateInfo>;
   /** Downloads, verifies and installs the newest version, then restarts. */
   installUpdate(): Promise<void>;
-  setCheckOnStart(enabled: boolean): Promise<void>;
   /** Fires when a startup check finds a newer version. */
   onUpdate(handler: (info: UpdateInfo) => void): Promise<() => void>;
 }
@@ -40,6 +46,11 @@ async function tauriBridge(): Promise<Bridge> {
     createInvite: (hours) => invoke("create_invite", { hours }),
     channels: () => invoke("channels"),
     createChannel: (name) => invoke("create_channel", { name }),
+    renameChannel: (channel, name) => invoke("rename_channel", { channel, name }),
+    deleteChannel: (channel) => invoke("delete_channel", { channel }),
+    orderChannels: (channels) => invoke("order_channels", { channels }),
+    setAdmin: (member, admin) => invoke("set_admin", { member, admin }),
+    deleteGroup: () => invoke("delete_group"),
     messages: (channel, before, limit) =>
       invoke("messages", { channel, beforeTs: before?.ts ?? null, beforeId: before?.id ?? null, limit: limit ?? 50 }),
     send: (channel, text) => invoke("send", { channel, text }),
@@ -53,7 +64,6 @@ async function tauriBridge(): Promise<Bridge> {
     appInfo: () => invoke("app_info"),
     checkUpdate: () => invoke("check_update"),
     installUpdate: () => invoke("install_update"),
-    setCheckOnStart: (enabled) => invoke("set_check_on_start", { enabled }),
     onUpdate: (handler) => listen<UpdateInfo>("wired-update", (e) => handler(e.payload)),
   };
 }

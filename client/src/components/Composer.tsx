@@ -58,7 +58,8 @@ export function Composer({ username, channelName, disabled, onSend, onTyping }: 
         rows={1}
         value={text}
         maxLength={MAX}
-        placeholder={disabled ? "Reconnecting…" : `Message #${channelName}`}
+        aria-label={`Message #${channelName}`}
+        disabled={disabled}
         onChange={(e) => {
           setText(e.target.value);
           if (e.target.value) onTyping();

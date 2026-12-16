@@ -10,6 +10,8 @@ export interface Status {
   group: GroupInfo | null;
   /** Holding an invite, waiting to reach the person who sent it. */
   joining: boolean;
+  /** Name of a group its owner just deleted. */
+  deleted_group: string | null;
 }
 
 export interface Channel {
@@ -49,7 +51,10 @@ export interface Member {
   name: string;
   online: boolean;
   me: boolean;
+  /** Owns the group. */
   creator: boolean;
+  /** Can manage channels. */
+  admin: boolean;
 }
 
 export type NodeEvent =
@@ -63,7 +68,6 @@ export interface AppInfo {
   /** Whether this copy can install updates by itself. */
   can_update: boolean;
   reason: string | null;
-  check_on_start: boolean;
   /** The latest update check this run, if one has finished. */
   last_check: UpdateInfo | null;
 }

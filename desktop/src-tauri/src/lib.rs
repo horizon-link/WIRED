@@ -15,10 +15,7 @@ use std::{
 
 use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder,
-    async_runtime::JoinHandle,
-    menu::{Menu, PredefinedMenuItem, Submenu},
-    webview::NewWindowResponse,
-    window::Color,
+    async_runtime::JoinHandle, webview::NewWindowResponse, window::Color,
 };
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{RwLock, broadcast::error::RecvError};
@@ -34,7 +31,6 @@ const DATA_DIR_VAR: &str = "WIRED_DATA_DIR";
 
 struct AppState {
     dir: PathBuf,
-    settings_path: PathBuf,
     node: RwLock<Node>,
     forwarder: Mutex<Option<JoinHandle<()>>>,
     /// The latest update check, so a window opened later still sees it.
@@ -125,6 +121,43 @@ async fn create_channel(state: State<'_, AppState>, name: String) -> Res<Channel
         .await
         .create_channel(&name)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn rename_channel(state: State<'_, AppState>, channel: String, name: String) -> Res<()> {
+    node(&state)
+        .await
+        .rename_channel(&channel, &name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_channel(state: State<'_, AppState>, channel: String) -> Res<()> {
+    node(&state)
+        .await
+        .delete_channel(&channel)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn order_channels(state: State<'_, AppState>, channels: Vec<String>) -> Res<()> {
+    node(&state)
+        .await
+        .order_channels(&channels)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_admin(state: State<'_, AppState>, member: String, admin: bool) -> Res<()> {
+    node(&state)
+        .await
+        .set_admin(&member, admin)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_group(state: State<'_, AppState>) -> Res<()> {
+    node(&state).await.delete_group().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -220,7 +253,6 @@ struct AppInfo {
     /// Whether this copy can install updates by itself, and if not, why.
     can_update: bool,
     reason: Option<String>,
-    check_on_start: bool,
     last_check: Option<update::UpdateInfo>,
 }
 
@@ -234,7 +266,6 @@ async fn app_info(state: State<'_, AppState>) -> Res<AppInfo> {
         version: update::CURRENT,
         can_update,
         reason,
-        check_on_start: update::load_settings(&state.settings_path).check_on_start,
         last_check: state.last_check.lock().unwrap().clone(),
     })
 }
@@ -255,21 +286,8 @@ async fn install_update(app: AppHandle) -> Res<()> {
     Ok(())
 }
 
-#[tauri::command]
-async fn set_check_on_start(state: State<'_, AppState>, enabled: bool) -> Res<()> {
-    update::save_settings(
-        &state.settings_path,
-        &update::Settings {
-            check_on_start: enabled,
-        },
-    )
-}
-
 /// On startup, quietly look for a newer version and tell the UI if there is one.
-fn check_in_background(app: &AppHandle, settings_path: &Path, last_check: LastCheck) {
-    if !update::load_settings(settings_path).check_on_start {
-        return;
-    }
+fn check_in_background(app: &AppHandle, last_check: LastCheck) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -293,25 +311,6 @@ fn open_external(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "http" | "https") {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
     }
-}
-
-fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let wired = Submenu::with_items(app, "WIRED", true, &[&PredefinedMenuItem::quit(app, None)?])?;
-    let edit = Submenu::with_items(
-        app,
-        "Edit",
-        true,
-        &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
-        ],
-    )?;
-    Menu::with_items(app, &[&wired, &edit])
 }
 
 fn data_dir(app: &AppHandle) -> PathBuf {
@@ -358,23 +357,21 @@ pub fn run() {
             app_info,
             check_update,
             install_update,
-            set_check_on_start,
+            rename_channel,
+            delete_channel,
+            order_channels,
+            set_admin,
+            delete_group,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let dir = data_dir(&handle);
             let node = tauri::async_runtime::block_on(Node::open(&dir, options()))?;
             let forwarder = forward_events(&handle, &node);
-            let settings_path = handle
-                .path()
-                .app_config_dir()
-                .unwrap_or_else(|_| dir.clone())
-                .join("settings.json");
             let last_check = LastCheck::default();
-            check_in_background(&handle, &settings_path, last_check.clone());
+            check_in_background(&handle, last_check.clone());
             app.manage(AppState {
                 dir,
-                settings_path,
                 node: RwLock::new(node),
                 forwarder: Mutex::new(Some(forwarder)),
                 last_check,
@@ -387,6 +384,8 @@ pub fn run() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(760.0, 520.0)
                 .background_color(Color(7, 10, 14, 255))
+                // Let the page handle drag and drop itself (reordering channels).
+                .disable_drag_drop_handler()
                 .on_navigation(move |url| {
                     if is_app_page(url) {
                         return true;
@@ -399,7 +398,6 @@ pub fn run() {
                     NewWindowResponse::Deny
                 })
                 .build()?;
-            app.set_menu(build_menu(&handle)?)?;
             Ok(())
         })
         .build(tauri::generate_context!())

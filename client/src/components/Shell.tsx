@@ -2,8 +2,8 @@ import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { HELP_LINES, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
-import type { Message, Status, UpdateInfo } from "../types";
-import { BackupDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
+import type { Member, Message, Status, UpdateInfo } from "../types";
+import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
 import { Composer } from "./Composer";
 import { MessageList } from "./MessageList";
 import { Missed } from "./Missed";
@@ -21,6 +21,8 @@ export function Shell({ bridge, status }: Props) {
   const [dialog, setDialog] = useState<DialogName | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
   const live = useRef(state);
   live.current = state;
 
@@ -114,22 +116,6 @@ export function Shell({ bridge, status }: Props) {
     document.title = totalUnread ? `(${totalUnread}) WIRED` : "WIRED";
   }, [totalUnread]);
 
-  // --- Alt+↑ / Alt+↓ switch channels -----------------------------------------------
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
-      const { channels, view } = live.current;
-      const index = view?.kind === "channel" ? channels.findIndex((c) => c.id === view.id) : -1;
-      const step = event.key === "ArrowUp" ? -1 : 1;
-      const next = channels[(index + step + channels.length) % channels.length];
-      if (!next) return;
-      event.preventDefault();
-      dispatch({ type: "open", channelId: next.id });
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
   // --- sending ------------------------------------------------------------------------
   const active = state.channels.find((c) => c.id === activeId) ?? null;
 
@@ -169,8 +155,32 @@ export function Shell({ bridge, status }: Props) {
     }
   }
 
+  // --- channel order (drag and drop) ------------------------------------------------
+  function dropOn(target: string) {
+    const from = dragging;
+    setDragging(null);
+    if (!from || from === target) return;
+    const all = state.channels.map((c) => c.id);
+    const down = all.indexOf(from) < all.indexOf(target);
+    const ids = all.filter((id) => id !== from);
+    // Dropped on a channel below: go after it. Above: go before it.
+    ids.splice(ids.indexOf(target) + (down ? 1 : 0), 0, from);
+    const byId = new Map(state.channels.map((c) => [c.id, c]));
+    dispatch({ type: "channels", channels: ids.map((id) => byId.get(id)!) });
+    bridge.orderChannels(ids).catch((err) => {
+      loadChannels();
+      say(errorText(err));
+    });
+  }
+
   // --- render ---------------------------------------------------------------------------
+  function setAdmin(member: Member, admin: boolean) {
+    bridge.setAdmin(member.id, admin).catch((err) => say(errorText(err)));
+  }
+
   const me = state.members.find((m) => m.me);
+  const canManage = !!me && (me.creator || me.admin);
+  const editingChannel = state.channels.find((c) => c.id === editing) ?? null;
   const others = state.members.filter((m) => !m.me);
   const onlineOthers = others.filter((m) => m.online);
   const lamp = onlineOthers.length > 0 ? "online" : "alone";
@@ -204,7 +214,22 @@ export function Shell({ bridge, status }: Props) {
             const unread = state.unread[channel.id] ?? 0;
             const current = channel.id === activeId;
             return (
-              <li key={channel.id}>
+              <li
+                key={channel.id}
+                className={`channel-item${dragging === channel.id ? " dragging" : ""}`}
+                draggable={canManage}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", channel.id); // WebKit won't start a drag without data
+                  setDragging(channel.id);
+                }}
+                onDragEnd={() => setDragging(null)}
+                onDragOver={(e) => dragging && e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropOn(channel.id);
+                }}
+              >
                 <button
                   type="button"
                   className={`channel${current ? " active" : ""}${unread ? " unread" : ""}`}
@@ -215,6 +240,16 @@ export function Shell({ bridge, status }: Props) {
                   <span className="channel-name">{channel.name}</span>
                   {unread > 0 && !current && <span className="badge">{unread > 99 ? "99+" : unread}</span>}
                 </button>
+                {canManage && (
+                  <button
+                    type="button"
+                    className="channel-edit"
+                    onClick={() => setEditing(channel.id)}
+                    aria-label={`Edit #${channel.name}`}
+                  >
+                    edit
+                  </button>
+                )}
               </li>
             );
           })}
@@ -224,9 +259,11 @@ export function Shell({ bridge, status }: Props) {
           <button type="button" className="ghost" onClick={() => setDialog("invite")}>
             Invite someone
           </button>
-          <button type="button" className="ghost" onClick={() => setDialog("channel")}>
-            New channel
-          </button>
+          {canManage && (
+            <button type="button" className="ghost" onClick={() => setDialog("channel")}>
+              New channel
+            </button>
+          )}
         </div>
 
         <footer className="me">
@@ -264,8 +301,7 @@ export function Shell({ bridge, status }: Props) {
 
             {onlineOthers.length === 0 && others.length > 0 && (
               <div className="banner calm" role="status">
-                Nobody else is online. Messages you send now are kept on this computer and delivered when someone
-                comes online.
+                Nobody's online. Your messages will go out when someone comes back.
               </div>
             )}
 
@@ -300,12 +336,7 @@ export function Shell({ bridge, status }: Props) {
           {state.members
             .filter((m) => m.online)
             .map((m) => (
-              <li key={m.id} className="member online">
-                <span className="dot" />
-                <span className="member-name">{m.name}</span>
-                {m.me && <span className="role">you</span>}
-                {!m.me && m.creator && <span className="role">creator</span>}
-              </li>
+              <MemberRow key={m.id} member={m} canGrant={!!me?.creator} onAdmin={setAdmin} />
             ))}
         </ul>
         {others.some((m) => !m.online) && (
@@ -315,18 +346,12 @@ export function Shell({ bridge, status }: Props) {
               {others
                 .filter((m) => !m.online)
                 .map((m) => (
-                  <li key={m.id} className="member">
-                    <span className="dot" />
-                    <span className="member-name">{m.name}</span>
-                    {m.creator && <span className="role">creator</span>}
-                  </li>
+                  <MemberRow key={m.id} member={m} canGrant={!!me?.creator} onAdmin={setAdmin} />
                 ))}
             </ul>
           </>
         )}
-        {others.length === 0 && (
-          <p className="field-hint present-hint">It's just you so far. Use Invite someone to bring a friend in.</p>
-        )}
+        {others.length === 0 && <p className="field-hint present-hint">Just you for now.</p>}
       </aside>
 
       {dialog === "channel" && (
@@ -342,11 +367,45 @@ export function Shell({ bridge, status }: Props) {
       {dialog === "invite" && <InviteDialog bridge={bridge} onClose={() => setDialog(null)} />}
       {dialog === "backup" && <BackupDialog bridge={bridge} onClose={() => setDialog(null)} />}
       {dialog === "settings" && (
-        <SettingsDialog bridge={bridge} known={update} onBackup={() => setDialog("backup")} onClose={() => setDialog(null)} />
+        <SettingsDialog
+          bridge={bridge}
+          known={update}
+          ownedGroup={me?.creator ? (status.group?.name ?? null) : null}
+          onBackup={() => setDialog("backup")}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {editingChannel && (
+        <EditChannelDialog bridge={bridge} channel={editingChannel} onClose={() => setEditing(null)} />
       )}
       {dialog === "rename" && (
         <RenameDialog bridge={bridge} current={me?.name ?? ""} onClose={() => setDialog(null)} />
       )}
     </div>
+  );
+}
+
+function MemberRow({
+  member,
+  canGrant,
+  onAdmin,
+}: {
+  member: Member;
+  /** You own the group, so you can make others admins. */
+  canGrant: boolean;
+  onAdmin: (member: Member, admin: boolean) => void;
+}) {
+  const role = member.me ? "you" : member.creator ? "owner" : member.admin ? "admin" : null;
+  return (
+    <li className={`member${member.online ? " online" : ""}`}>
+      <span className="dot" />
+      <span className="member-name">{member.name}</span>
+      {role && <span className="role">{role}</span>}
+      {canGrant && !member.me && (
+        <button type="button" className="member-action" onClick={() => onAdmin(member, !member.admin)}>
+          {member.admin ? "remove admin" : "make admin"}
+        </button>
+      )}
+    </li>
   );
 }

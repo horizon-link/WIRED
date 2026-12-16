@@ -339,40 +339,6 @@ pub fn launch(finish: &Finish) -> Result<(), String> {
     Ok(())
 }
 
-// --- settings ------------------------------------------------------------------------
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct Settings {
-    /// Look for a new version each time WIRED starts.
-    pub check_on_start: bool,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            check_on_start: true,
-        }
-    }
-}
-
-pub fn load_settings(path: &Path) -> Settings {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
-}
-
-pub fn save_settings(path: &Path, settings: &Settings) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    fs::write(
-        path,
-        serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,20 +426,5 @@ mod tests {
         .unwrap();
         assert_eq!(manifest.version, "0.2.0");
         assert_eq!(manifest.assets["linux-x86_64"].url, "https://x/a.tar.gz");
-    }
-
-    #[test]
-    fn settings_default_to_checking_on_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        assert!(load_settings(&path).check_on_start);
-        save_settings(
-            &path,
-            &Settings {
-                check_on_start: false,
-            },
-        )
-        .unwrap();
-        assert!(!load_settings(&path).check_on_start);
     }
 }

@@ -46,11 +46,9 @@ export function NewChannelDialog({
             value={name}
             onChange={(e) => setName(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
             maxLength={32}
-            placeholder="music"
             autoFocus
             required
           />
-          <span className="field-hint">Lowercase letters, numbers and dashes.</span>
         </label>
         <p className="form-error" role="alert">
           {error}
@@ -89,9 +87,7 @@ export function InviteDialog({ bridge, onClose }: { bridge: Bridge; onClose: () 
 
   return (
     <Dialog title="Invite someone" onClose={onClose}>
-      <p>
-        Send this to one person. It works once and expires in 3 days. They can finish joining when you're both online.
-      </p>
+      <p>Works once, for one person. Expires in 3 days.</p>
       <textarea className="invite-code" readOnly value={invite ?? "Making an invite…"} rows={4} onFocus={(e) => e.target.select()} />
       <p className="form-error" role="alert">
         {error}
@@ -128,10 +124,10 @@ export function BackupDialog({ bridge, onClose }: { bridge: Bridge; onClose: () 
   return (
     <Dialog title="Back up your key" onClose={onClose}>
       <p>
-        This key is who you are in WIRED. There's no server and no password reset, so if this computer is lost, the key
-        is the only way back in. Keep it somewhere safe, like a password manager.
+        This key is your identity in WIRED. If you lose this computer, it's the only way back in, so keep it somewhere
+        safe, like a password manager.
       </p>
-      <p className="warning">Anyone with this key can read your groups and write as you. Never send it to anyone.</p>
+      <p className="warning">Anyone with it can read your group and write as you. Don't share it.</p>
       <textarea
         className="invite-code"
         readOnly
@@ -182,7 +178,7 @@ export function RenameDialog({
     <Dialog title="Change your name" onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
         <label>
-          Name
+          Your name
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus required />
         </label>
         <p className="form-error" role="alert">
@@ -195,6 +191,85 @@ export function RenameDialog({
           <button type="submit" className="primary">
             Save name
           </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+export function EditChannelDialog({
+  bridge,
+  channel,
+  onClose,
+}: {
+  bridge: Bridge;
+  channel: Channel;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState(channel.name);
+  const [confirm, setConfirm] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(action: () => Promise<void>) {
+    setError(null);
+    try {
+      await action();
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  return (
+    <Dialog title={`#${channel.name}`} onClose={onClose}>
+      <form
+        className="dialog-form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => bridge.renameChannel(channel.id, name));
+        }}
+      >
+        <label>
+          Name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value.toLowerCase().replace(/\s+/g, "-"))}
+            maxLength={32}
+            autoFocus
+            required
+          />
+        </label>
+        {confirm && (
+          <p className="warning">
+            This erases #{channel.name} and all its messages, on everyone's computer. It can't be undone.
+          </p>
+        )}
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+        <div className="dialog-actions">
+          {confirm ? (
+            <>
+              <button type="button" className="ghost" onClick={() => setConfirm(false)}>
+                Cancel
+              </button>
+              <button type="button" className="danger" onClick={() => run(() => bridge.deleteChannel(channel.id))}>
+                Delete for everyone
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="ghost danger-text push-left" onClick={() => setConfirm(true)}>
+                Delete channel
+              </button>
+              <button type="button" className="ghost" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="submit" className="primary" disabled={name === channel.name}>
+                Save
+              </button>
+            </>
+          )}
         </div>
       </form>
     </Dialog>

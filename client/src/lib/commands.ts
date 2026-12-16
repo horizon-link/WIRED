@@ -14,9 +14,9 @@ export function parseCommand(input: string): Command | null {
 }
 
 export const HELP_LINES = [
-  ".clear   clear this channel on your screen (your history is kept)",
-  ".who     list who is online right now",
-  ".invite  make an invite for a friend",
-  ".help    show this list",
-  "Enter sends, Shift+Enter adds a line, Alt+↑/↓ switches channels.",
+  ".clear   clear your screen (history stays)",
+  ".who     who's online",
+  ".invite  invite a friend",
+  ".help    this list",
+  "Enter sends, Shift+Enter adds a line.",
 ];
