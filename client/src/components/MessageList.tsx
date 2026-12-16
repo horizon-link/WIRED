@@ -1,4 +1,5 @@
-import { memo, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { avatarHue, initials } from "../lib/appearance";
 import { buildStream, formatTime, splitLinks } from "../lib/format";
 import type { Message } from "../types";
 
@@ -37,7 +38,13 @@ export function MessageRow({ message, head }: { message: Message; head: boolean 
       <time dateTime={new Date(message.ts).toISOString()} title={written}>
         {formatTime(message.ts)}
       </time>
-      <span className="author">{message.system ? "*" : head ? message.author.name : ""}</span>
+      {head && !message.system && (
+        <span className="avatar" aria-hidden="true" style={{ "--hue": avatarHue(message.author.id) } as CSSProperties}>
+          {initials(message.author.name)}
+        </span>
+      )}
+      {/* Every row carries the name; the message style decides when it shows. */}
+      <span className="author">{message.system ? "*" : message.author.name}</span>
       <span className="text">
         <Body text={message.text} />
         {message.late && (

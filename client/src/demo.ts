@@ -161,6 +161,11 @@ export function demoBridge(preset: string | null): Bridge {
       await new Promise((r) => setTimeout(r, 1500));
       throw "The demo can't install updates. Use the desktop app.";
     },
+    loadAppearance: async () => localStorage.getItem("wired-demo-appearance"),
+    saveAppearance: async (json) => localStorage.setItem("wired-demo-appearance", json),
+    setZoom: async (scale) => {
+      document.body.style.zoom = String(scale);
+    },
     onUpdate: async () => () => undefined,
   };
 }

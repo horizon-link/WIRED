@@ -5,6 +5,17 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Appearance settings, in a new tab in Settings. Saved on your computer only.
+- Themes: WIRED, Windows XP style, Amber, Light, Navi, and Custom, where you pick the main color on a color wheel.
+- Message styles: Columns, IRC, and Grouped with initials avatars.
+- Square or rounded corners, three text sizes, and compact or comfortable spacing.
+
+### Changed
+
+- Settings is split into General and Appearance tabs, and scrolls when the window is small.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

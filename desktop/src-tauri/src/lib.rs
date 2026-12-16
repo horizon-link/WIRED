@@ -245,6 +245,32 @@ async fn restore_identity(app: AppHandle, state: State<'_, AppState>, key: Strin
     Ok(slot.status())
 }
 
+// --- appearance (local only) ------------------------------------------------------
+
+const APPEARANCE_FILE: &str = "appearance.json";
+const MAX_APPEARANCE: usize = 16 * 1024;
+
+#[tauri::command]
+async fn load_appearance(state: State<'_, AppState>) -> Res<Option<String>> {
+    Ok(std::fs::read_to_string(state.dir.join(APPEARANCE_FILE)).ok())
+}
+
+/// Text size: zooms the whole window, the same way on Linux and Windows.
+#[tauri::command]
+async fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Res<()> {
+    window
+        .set_zoom(scale.clamp(0.5, 2.0))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_appearance(state: State<'_, AppState>, json: String) -> Res<()> {
+    if json.len() > MAX_APPEARANCE || serde_json::from_str::<serde_json::Value>(&json).is_err() {
+        return Err("Those settings couldn't be saved.".into());
+    }
+    std::fs::write(state.dir.join(APPEARANCE_FILE), json).map_err(|e| e.to_string())
+}
+
 // --- version and updates ------------------------------------------------------------
 
 #[derive(serde::Serialize)]
@@ -362,6 +388,9 @@ pub fn run() {
             order_channels,
             set_admin,
             delete_group,
+            load_appearance,
+            save_appearance,
+            set_zoom,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

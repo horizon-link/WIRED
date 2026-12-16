@@ -28,6 +28,11 @@ export interface Bridge {
   checkUpdate(): Promise<UpdateInfo>;
   /** Downloads, verifies and installs the newest version, then restarts. */
   installUpdate(): Promise<void>;
+  /** Saved appearance settings (JSON), or null the first time. */
+  loadAppearance(): Promise<string | null>;
+  saveAppearance(json: string): Promise<void>;
+  /** Text size: zooms the whole window (1 = normal). */
+  setZoom(scale: number): Promise<void>;
   /** Fires when a startup check finds a newer version. */
   onUpdate(handler: (info: UpdateInfo) => void): Promise<() => void>;
 }
@@ -64,6 +69,9 @@ async function tauriBridge(): Promise<Bridge> {
     appInfo: () => invoke("app_info"),
     checkUpdate: () => invoke("check_update"),
     installUpdate: () => invoke("install_update"),
+    loadAppearance: () => invoke("load_appearance"),
+    saveAppearance: (json) => invoke("save_appearance", { json }),
+    setZoom: (scale) => invoke("set_zoom", { scale }),
     onUpdate: (handler) => listen<UpdateInfo>("wired-update", (e) => handler(e.payload)),
   };
 }

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getBridge, type Bridge } from "./bridge";
+import { ZOOM, applyAppearance, parseAppearance } from "./lib/appearance";
 import { Connect } from "./components/Connect";
 import { Shell } from "./components/Shell";
 import type { Status } from "./types";
@@ -9,7 +10,15 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
 
   useEffect(() => {
-    getBridge().then(setBridge);
+    getBridge().then(async (b) => {
+      // Apply the saved look before the first screen shows, so it doesn't flash.
+      if (b) {
+        const look = parseAppearance(await b.loadAppearance().catch(() => null));
+        applyAppearance(look);
+        if (look.text !== "normal") b.setZoom(ZOOM[look.text]).catch(() => undefined);
+      }
+      setBridge(b);
+    });
   }, []);
 
   const refresh = useCallback(() => {

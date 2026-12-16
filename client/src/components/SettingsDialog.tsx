@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorText, type Bridge } from "../bridge";
 import type { UpdateInfo } from "../types";
+import { AppearancePanel } from "./AppearancePanel";
 import { Dialog } from "./Dialog";
 import { UpdateRow } from "./UpdateRow";
 
@@ -19,6 +20,7 @@ export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }:
   const [update, setUpdate] = useState<UpdateInfo | null>(known);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"general" | "appearance">("general");
 
   useEffect(() => {
     let live = true;
@@ -44,51 +46,78 @@ export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }:
   const upToDate = update?.latest && !update.available;
 
   return (
-    <Dialog title="Settings" onClose={onClose}>
-      <section className="settings-section" aria-labelledby="settings-version">
-        <h3 id="settings-version">
-          Version {version ?? update?.current ?? ""}
-          {upToDate && <span className="muted"> up to date</span>}
-        </h3>
+    <Dialog title="Settings" onClose={onClose} wide>
+      <div className="tabs settings-tabs" role="tablist" aria-label="Settings">
+        <button
+          role="tab"
+          type="button"
+          className="tab"
+          aria-selected={tab === "general"}
+          onClick={() => setTab("general")}
+        >
+          General
+        </button>
+        <button
+          role="tab"
+          type="button"
+          className="tab"
+          aria-selected={tab === "appearance"}
+          onClick={() => setTab("appearance")}
+        >
+          Appearance
+        </button>
+      </div>
 
-        {update?.available && <UpdateRow bridge={bridge} update={update} />}
-      </section>
+      {tab === "appearance" ? (
+        <AppearancePanel bridge={bridge} />
+      ) : (
+        <>
+          <section className="settings-section" aria-labelledby="settings-version">
+            <h3 id="settings-version">
+              Version {version ?? update?.current ?? ""}
+              {upToDate && <span className="muted"> up to date</span>}
+            </h3>
 
-      <section className="settings-section" aria-labelledby="settings-key">
-        <h3 id="settings-key">Your key</h3>
-        <p className="field-hint">You'll need it to use WIRED on another computer.</p>
-        <div className="settings-actions">
-          <button type="button" className="ghost" onClick={onBackup}>
-            Back up key
-          </button>
-        </div>
-      </section>
+            {update?.available && <UpdateRow bridge={bridge} update={update} />}
+          </section>
 
-      {ownedGroup && (
-        <section className="settings-section" aria-labelledby="settings-group">
-          <h3 id="settings-group">Group</h3>
-          {confirmDelete ? (
-            <>
-              <p className="warning">
-                This erases {ownedGroup} and every message in it, on everyone's computer. It can't be undone.
-              </p>
-              <div className="settings-actions">
-                <button type="button" className="ghost" onClick={() => setConfirmDelete(false)}>
-                  Cancel
-                </button>
-                <button type="button" className="danger" onClick={deleteGroup}>
-                  Delete for everyone
-                </button>
-              </div>
-            </>
-          ) : (
+          <section className="settings-section" aria-labelledby="settings-key">
+            <h3 id="settings-key">Your key</h3>
+            <p className="field-hint">You'll need it to use WIRED on another computer.</p>
             <div className="settings-actions">
-              <button type="button" className="ghost danger-text" onClick={() => setConfirmDelete(true)}>
-                Delete group
+              <button type="button" className="ghost" onClick={onBackup}>
+                Back up key
               </button>
             </div>
+          </section>
+
+          {ownedGroup && (
+            <section className="settings-section" aria-labelledby="settings-group">
+              <h3 id="settings-group">Group</h3>
+              {confirmDelete ? (
+                <>
+                  <p className="warning">
+                    This erases {ownedGroup} and every message in it, on everyone's computer. It can't be undone.
+                  </p>
+                  <div className="settings-actions">
+                    <button type="button" className="ghost" onClick={() => setConfirmDelete(false)}>
+                      Cancel
+                    </button>
+                    <button type="button" className="danger" onClick={deleteGroup}>
+                      Delete for everyone
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="settings-actions">
+                  <button type="button" className="ghost danger-text" onClick={() => setConfirmDelete(true)}>
+                    Delete group
+                  </button>
+                </div>
+              )}
+            </section>
           )}
-        </section>
+        </>
       )}
 
       <p className="form-error" role="alert">

@@ -11,6 +11,19 @@
   --faint: #3b5257;
   --signal: #7fe7ec;
   --blood: #e0344b;
+  --blood-soft: #f3a6b1;
+  --on-signal: #070a0e;
+  --on-blood: #fff;
+  --scanline: rgb(255 255 255 / 0.018);
+  --hover-tint: rgb(255 255 255 / 0.02);
+  --backdrop: rgb(3 5 7 / 0.72);
+  --wire: #2c434b;
+  --wire-pole: #0f1820;
+  --wire-pole-edge: #1d2c35;
+  --wire-faint: #14212a;
+  --radius: 0px;
+  --sky-top: #0d1620;
+  --sky-bottom: #070a0e;
 
   --display: "VT323", monospace;
   --body: "IBM Plex Mono", ui-monospace, monospace;
@@ -46,7 +59,7 @@ body::after {
   inset: 0;
   pointer-events: none;
   z-index: 100;
-  background: repeating-linear-gradient(to bottom, rgb(255 255 255 / 0.018) 0 1px, transparent 1px 3px);
+  background: repeating-linear-gradient(to bottom, var(--scanline) 0 1px, transparent 1px 3px);
 }
 
 button,
@@ -78,7 +91,7 @@ input,
 textarea {
   background: var(--void);
   border: 1px solid var(--line);
-  border-radius: 2px;
+  border-radius: var(--radius);
   padding: 9px 11px;
   width: 100%;
 }
@@ -91,7 +104,7 @@ textarea:focus {
 
 button {
   cursor: pointer;
-  border-radius: 2px;
+  border-radius: var(--radius);
 }
 
 button:disabled {
@@ -101,14 +114,14 @@ button:disabled {
 
 .primary {
   background: var(--signal);
-  color: var(--void);
+  color: var(--on-signal);
   border: 1px solid var(--signal);
   padding: 9px 16px;
   font-weight: 500;
 }
 
 .primary:hover:not(:disabled) {
-  background: #a9f2f5;
+  filter: brightness(1.12);
 }
 
 .ghost {
@@ -158,8 +171,8 @@ label {
   position: relative;
   /* slight chromatic split, like a signal not quite in sync */
   text-shadow:
-    -2px 0 rgb(224 52 75 / 0.55),
-    2px 0 rgb(127 231 236 / 0.55);
+    -2px 0 color-mix(in srgb, var(--blood) 55%, transparent),
+    2px 0 color-mix(in srgb, var(--signal) 55%, transparent);
 }
 
 .brand.small {
@@ -167,8 +180,8 @@ label {
   letter-spacing: 0.2em;
   line-height: 1;
   text-shadow:
-    -1px 0 rgb(224 52 75 / 0.5),
-    1px 0 rgb(127 231 236 / 0.5);
+    -1px 0 color-mix(in srgb, var(--blood) 50%, transparent),
+    1px 0 color-mix(in srgb, var(--signal) 50%, transparent);
 }
 
 /* --- connect screen ---------------------------------------------------------- */
@@ -193,19 +206,19 @@ label {
 }
 
 .wires .pole rect {
-  fill: #0f1820;
-  stroke: #1d2c35;
+  fill: var(--wire-pole);
+  stroke: var(--wire-pole-edge);
   stroke-width: 1;
 }
 
 .wires .wire {
   fill: none;
-  stroke: #2c434b;
+  stroke: var(--wire);
   stroke-width: 1.2;
 }
 
 .wires .horizon {
-  stroke: #14212a;
+  stroke: var(--wire-faint);
   stroke-width: 1;
 }
 
@@ -300,7 +313,7 @@ label {
   margin: 0;
   padding: 10px 12px;
   border-left: 2px solid var(--signal);
-  background: rgb(127 231 236 / 0.06);
+  background: color-mix(in srgb, var(--signal) 6%, transparent);
   color: var(--phosphor);
   font-size: 13px;
 }
@@ -432,7 +445,7 @@ label {
 
 .badge {
   background: var(--blood);
-  color: #fff;
+  color: var(--on-blood);
   font-size: 11px;
   line-height: 1;
   padding: 3px 6px;
@@ -540,9 +553,9 @@ label {
 
 .banner {
   padding: 6px 24px;
-  background: rgb(224 52 75 / 0.12);
-  border-bottom: 1px solid rgb(224 52 75 / 0.4);
-  color: #f3a6b1;
+  background: color-mix(in srgb, var(--blood) 12%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--blood) 40%, transparent);
+  color: var(--blood-soft);
   font-size: 13px;
 }
 
@@ -603,7 +616,7 @@ label {
 }
 
 .row:hover {
-  background: rgb(255 255 255 / 0.02);
+  background: var(--hover-tint);
 }
 
 .row time {
@@ -617,6 +630,14 @@ label {
 .row.head time,
 .row:hover time {
   visibility: visible;
+}
+
+.row .avatar {
+  display: none;
+}
+
+.row:not(.head) .author {
+  visibility: hidden;
 }
 
 .row .author {
@@ -704,11 +725,11 @@ label {
   color: var(--phosphor);
   padding: 0;
   width: min(440px, calc(100vw - 32px));
-  border-radius: 2px;
+  border-radius: var(--radius);
 }
 
 .dialog::backdrop {
-  background: rgb(3 5 7 / 0.72);
+  background: var(--backdrop);
 }
 
 .dialog-body {
@@ -843,7 +864,7 @@ textarea.invite-code {
 }
 
 .warning {
-  color: #f3a6b1 !important;
+  color: var(--blood-soft) !important;
   font-size: 13px;
 }
 
@@ -897,7 +918,7 @@ textarea.invite-code {
 .away-link {
   margin: 12px 10px 0;
   width: calc(100% - 20px);
-  border: 1px solid rgb(224 52 75 / 0.35);
+  border: 1px solid color-mix(in srgb, var(--blood) 35%, transparent);
   color: var(--phosphor);
 }
 
@@ -932,7 +953,7 @@ textarea.invite-code {
 }
 
 .banner.calm {
-  background: rgb(127 231 236 / 0.05);
+  background: color-mix(in srgb, var(--signal) 5%, transparent);
   border-bottom: 1px solid var(--line);
   color: var(--dim);
 }
@@ -950,7 +971,7 @@ textarea.invite-code {
 .away::after {
   content: "";
   flex: 1;
-  border-top: 1px solid rgb(224 52 75 / 0.55);
+  border-top: 1px solid color-mix(in srgb, var(--blood) 55%, transparent);
 }
 
 .late {
@@ -974,7 +995,7 @@ textarea.invite-code {
 .missed-section {
   margin: 10px 24px 22px;
   border: 1px solid var(--line);
-  background: rgb(12 18 24 / 0.6);
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
   padding-bottom: 10px;
 }
 
@@ -1074,20 +1095,20 @@ textarea.invite-code {
 .danger {
   background: var(--blood);
   border: 1px solid var(--blood);
-  color: #fff;
+  color: var(--on-blood);
   padding: 9px 16px;
 }
 
 .danger:hover:not(:disabled) {
-  background: #f04a60;
+  filter: brightness(1.12);
 }
 
 .ghost.danger-text {
-  color: #f3a6b1;
+  color: var(--blood-soft);
 }
 
 .ghost.danger-text:hover:not(:disabled) {
-  color: #fff;
+  color: var(--phosphor);
   border-color: var(--blood);
 }
 

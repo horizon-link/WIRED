@@ -43,8 +43,8 @@ export function Wires() {
     <svg className="wires" viewBox="0 0 1200 600" preserveAspectRatio="xMinYMax slice" aria-hidden="true">
       <defs>
         <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0d1620" />
-          <stop offset="0.7" stopColor="#070a0e" />
+          <stop offset="0" style={{ stopColor: "var(--sky-top)" }} />
+          <stop offset="0.7" style={{ stopColor: "var(--sky-bottom)" }} />
         </linearGradient>
         <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
           <feGaussianBlur stdDeviation="3" result="b" />

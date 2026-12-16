@@ -25,6 +25,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - Single-use invites, and every message is signed by its author
 - The owner and admins manage channels. Deleting a channel or the whole group erases it from everyone's computer
 - Connections are encrypted end to end and get through home routers on their own
+- Make it yours: six themes including a Windows XP style and your own color, and IRC, column or grouped messages
 
 ![WIRED](docs/chat.png)
 
