@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Added
 
 - Appearance settings, in a new tab in Settings. Saved on your computer only.
