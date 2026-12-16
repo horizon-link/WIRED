@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - Send files: pictures, videos, audio, code and documents, with small previews. Use the + button, drag them onto the chat, or paste with Ctrl+V (screenshots, copied pictures, and files copied in your file manager).
