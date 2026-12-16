@@ -36,6 +36,10 @@ use crate::{
         Body, Event, FORMAT_VERSION, MAX_NAME_CHARS, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex,
         parse_key,
     },
+    files::{
+        self, ALPN_FILES, AUTO_DOWNLOAD, COPY_LIMIT, Fetched, FileRef, FileStore,
+        MAX_FILES_PER_MESSAGE, Request,
+    },
     state::{ChannelInfo, GroupInfo, GroupState, token_hash},
     store::{ErasedSlot, Outgoing, Store, StoredEvent},
 };
@@ -101,6 +105,33 @@ pub struct MessageView {
     /// Arrived well after it was written, for example while you were offline.
     pub late: bool,
     pub mine: bool,
+    pub files: Vec<FileView>,
+}
+
+/// A file attached to a message, and whether this computer has it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FileView {
+    pub hash: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub state: FileState,
+    /// Bytes downloaded so far.
+    pub have: u64,
+    /// Runs something if opened (a program or script): offer Save only.
+    pub risky: bool,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FileState {
+    /// On this computer, ready to open.
+    Ready,
+    Downloading,
+    /// Wanted, but nobody who has it is online.
+    Waiting,
+    /// Not downloaded. Click Download to get it.
+    Remote,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -138,7 +169,17 @@ pub struct Status {
 #[derive(Serialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NodeEvent {
-    Message { message: MessageView },
+    Message {
+        message: MessageView,
+    },
+    /// A download started, moved along, finished or failed.
+    File {
+        hash: String,
+        state: FileState,
+        have: u64,
+        size: u64,
+        error: Option<String>,
+    },
     Group,
     Channels,
     Members,
@@ -292,6 +333,20 @@ pub struct Inner {
     next_conn: AtomicU64,
     events: broadcast::Sender<NodeEvent>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+    files: FileStore,
+    /// Downloads running now: hash → bytes so far.
+    downloading: Mutex<HashMap<String, u64>>,
+    /// Files we want but couldn't get yet; retried when someone connects.
+    wanted: Mutex<HashSet<String>>,
+    /// Ourselves, for starting background work from `&self` methods.
+    this: Weak<Inner>,
+}
+
+/// What we know about a file from the message that brought it.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct KnownFile {
+    file: FileRef,
+    author: String,
 }
 
 #[derive(Clone)]
@@ -299,6 +354,20 @@ pub struct Node(Arc<Inner>);
 
 #[derive(Debug)]
 struct Handler(Weak<Inner>);
+
+#[derive(Debug)]
+struct FileHandler(Weak<Inner>);
+
+impl ProtocolHandler for FileHandler {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        if let Some(inner) = self.0.upgrade()
+            && let Err(e) = inner.serve_files(conn).await
+        {
+            tracing::debug!("file connection ended: {e:#}");
+        }
+        Ok(())
+    }
+}
 
 impl std::fmt::Debug for Inner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -333,12 +402,14 @@ impl Node {
         };
         let endpoint = builder
             .secret_key(secret.clone())
-            .alpns(vec![ALPN.to_vec()])
+            .alpns(vec![ALPN.to_vec(), ALPN_FILES.to_vec()])
             .bind()
             .await?;
 
         let (events, _) = broadcast::channel(1024);
-        let inner = Arc::new(Inner {
+        let files = FileStore::new(dir.join("files"))?;
+        let inner = Arc::new_cyclic(|this| Inner {
+            this: this.clone(),
             me: key_hex(&secret.public()),
             secret,
             store,
@@ -351,11 +422,15 @@ impl Node {
             next_conn: AtomicU64::new(1),
             events,
             tasks: Mutex::new(Vec::new()),
+            files,
+            downloading: Mutex::new(HashMap::new()),
+            wanted: Mutex::new(HashSet::new()),
         });
         inner.reload_state();
 
         let router = Router::builder(endpoint)
             .accept(ALPN, Handler(Arc::downgrade(&inner)))
+            .accept(ALPN_FILES, FileHandler(Arc::downgrade(&inner)))
             .spawn();
         *inner.router.lock().unwrap() = Some(router);
 
@@ -364,7 +439,10 @@ impl Node {
         let dialer = tokio::spawn(async move {
             loop {
                 match weak.upgrade() {
-                    Some(inner) => inner.dial_missing(),
+                    Some(inner) => {
+                        inner.clone().dial_missing();
+                        inner.retry_wanted();
+                    }
                     None => break,
                 }
                 tokio::time::sleep(every).await;
@@ -646,8 +724,83 @@ impl Node {
     }
 
     pub fn send(&self, channel: &str, text: &str) -> anyhow::Result<MessageView> {
+        self.send_with(channel, text, Vec::new())
+    }
+
+    /// Sends a message with files from this computer. Big files aren't copied:
+    /// they're shared from where they are, so keep them there until friends
+    /// have downloaded them.
+    pub async fn send_files(
+        &self,
+        channel: &str,
+        text: &str,
+        paths: Vec<std::path::PathBuf>,
+    ) -> anyhow::Result<MessageView> {
+        if paths.is_empty() || paths.len() > MAX_FILES_PER_MESSAGE {
+            bail!("Send between 1 and {MAX_FILES_PER_MESSAGE} files at a time.");
+        }
+        let mut refs = Vec::new();
+        for path in paths {
+            let store = self.0.files.clone();
+            let (file, source) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let meta = fs::metadata(&path)
+                    .with_context(|| format!("Couldn't open {}.", path.display()))?;
+                if !meta.is_file() {
+                    bail!("{} isn't a file.", path.display());
+                }
+                let hash = files::hash_file(&path)?;
+                let name = files::clean_file_name(&path.to_string_lossy());
+                let file = FileRef {
+                    mime: files::mime_for(&name),
+                    hash: hash.clone(),
+                    name,
+                    size: meta.len(),
+                };
+                if meta.len() <= COPY_LIMIT {
+                    store.copy_in(&path, &hash)?;
+                    Ok((file, None))
+                } else {
+                    Ok((file, Some(path)))
+                }
+            })
+            .await??;
+            if let Some(source) = source {
+                self.0
+                    .store
+                    .set(&format!("src:{}", file.hash), &source.to_string_lossy())?;
+            }
+            refs.push(file);
+        }
+        self.send_with(channel, text, refs)
+    }
+
+    /// Sends a message with a file the app has in memory (pasted or dropped).
+    pub fn send_bytes(
+        &self,
+        channel: &str,
+        text: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> anyhow::Result<MessageView> {
+        let hash = self.0.files.put_bytes(bytes)?;
+        let name = files::clean_file_name(name);
+        let file = FileRef {
+            mime: files::mime_for(&name),
+            hash,
+            name,
+            size: bytes.len() as u64,
+        };
+        self.send_with(channel, text, vec![file])
+    }
+
+    fn send_with(
+        &self,
+        channel: &str,
+        text: &str,
+        attached: Vec<FileRef>,
+    ) -> anyhow::Result<MessageView> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.is_empty() && attached.is_empty() {
             bail!("Message is empty.");
         }
         if text.chars().count() > MAX_TEXT_CHARS {
@@ -656,9 +809,13 @@ impl Node {
         if !self.channels().iter().any(|c| c.id == channel) {
             bail!("Unknown channel.");
         }
+        for file in &attached {
+            self.0.remember_file(file, &self.0.me);
+        }
         let event = self.0.write(Body::Message {
             channel: channel.into(),
             text: text.into(),
+            files: attached,
         })?;
         let now = now_ms();
         self.0
@@ -668,6 +825,39 @@ impl Node {
                 received_at: now,
             })
             .ok_or_else(|| anyhow!("You're not a member of this group yet."))
+    }
+
+    /// Starts downloading a file someone sent. Watch for [`NodeEvent::File`].
+    pub fn download(&self, hash: &str) -> anyhow::Result<()> {
+        let inner = &self.0;
+        if inner.known_file(hash).is_none() {
+            bail!("That file isn't in this group.");
+        }
+        if inner.local_file(hash).is_some() {
+            return Ok(());
+        }
+        inner.wanted.lock().unwrap().insert(hash.to_string());
+        inner.clone().fetch(hash.to_string());
+        Ok(())
+    }
+
+    /// Where a file is on this computer, if it's here.
+    pub fn file_path(&self, hash: &str) -> Option<std::path::PathBuf> {
+        self.0.local_file(hash)
+    }
+
+    /// The folder where WIRED keeps files.
+    pub fn files_dir(&self) -> std::path::PathBuf {
+        self.0.files.dir().to_path_buf()
+    }
+
+    /// The start of a text file (for code previews).
+    pub fn file_head(&self, hash: &str, max: usize) -> anyhow::Result<Option<String>> {
+        let path = self
+            .0
+            .local_file(hash)
+            .ok_or_else(|| anyhow!("That file isn't downloaded yet."))?;
+        files::head_text(&path, max.min(64 * 1024))
     }
 
     pub fn members(&self) -> Vec<Member> {
@@ -768,6 +958,211 @@ impl Node {
 }
 
 impl Inner {
+    // --- files ----------------------------------------------------------------------
+
+    fn remember_file(&self, file: &FileRef, author: &str) {
+        let key = format!("fileref:{}", file.hash);
+        if self.store.get(&key).ok().flatten().is_none()
+            && let Ok(json) = serde_json::to_string(&KnownFile {
+                file: file.clone(),
+                author: author.to_string(),
+            })
+        {
+            let _ = self.store.set(&key, &json);
+        }
+    }
+
+    fn known_file(&self, hash: &str) -> Option<KnownFile> {
+        self.store
+            .get(&format!("fileref:{hash}"))
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+    }
+
+    /// The file on this computer: downloaded or copied in, or (for big files we
+    /// sent) where it was when we sent it.
+    fn local_file(&self, hash: &str) -> Option<std::path::PathBuf> {
+        if self.files.has_complete(hash) {
+            return Some(self.files.complete(hash));
+        }
+        let source = self.store.get(&format!("src:{hash}")).ok().flatten()?;
+        let path = std::path::PathBuf::from(source);
+        path.is_file().then_some(path)
+    }
+
+    fn file_view(&self, file: &FileRef) -> FileView {
+        let (state, have) = if self.local_file(&file.hash).is_some() {
+            (FileState::Ready, file.size)
+        } else if let Some(have) = self.downloading.lock().unwrap().get(&file.hash) {
+            (FileState::Downloading, *have)
+        } else if self.wanted.lock().unwrap().contains(&file.hash) {
+            (FileState::Waiting, self.files.partial_len(&file.hash))
+        } else {
+            (FileState::Remote, self.files.partial_len(&file.hash))
+        };
+        FileView {
+            hash: file.hash.clone(),
+            name: file.name.clone(),
+            size: file.size,
+            mime: file.mime.clone(),
+            state,
+            have,
+            risky: files::is_risky(&file.name),
+        }
+    }
+
+    fn emit_file(&self, file: &FileRef, error: Option<String>) {
+        let view = self.file_view(file);
+        self.emit(NodeEvent::File {
+            hash: view.hash,
+            state: view.state,
+            have: view.have,
+            size: view.size,
+            error,
+        });
+    }
+
+    /// Tries again for files we want, now that someone new may be online.
+    fn retry_wanted(&self) {
+        let Some(this) = self.this.upgrade() else {
+            return;
+        };
+        let wanted: Vec<String> = self.wanted.lock().unwrap().iter().cloned().collect();
+        for hash in wanted {
+            this.clone().fetch(hash);
+        }
+    }
+
+    /// Downloads a file from whoever has it: the sender first, then anyone else
+    /// who's connected.
+    fn fetch(self: Arc<Self>, hash: String) {
+        let Some(known) = self.known_file(&hash) else {
+            return;
+        };
+        if self.local_file(&hash).is_some() {
+            self.wanted.lock().unwrap().remove(&hash);
+            return;
+        }
+        {
+            let mut downloading = self.downloading.lock().unwrap();
+            if downloading.contains_key(&hash) {
+                return;
+            }
+            downloading.insert(hash.clone(), self.files.partial_len(&hash));
+        }
+        // People we're connected to are online for sure, so ask them first,
+        // the sender before anyone else. Then try the sender anyway.
+        let connected: Vec<String> = self.peers.lock().unwrap().keys().cloned().collect();
+        let mut sources: Vec<String> = connected
+            .iter()
+            .filter(|k| **k == known.author)
+            .cloned()
+            .collect();
+        sources.extend(connected.iter().filter(|k| **k != known.author).cloned());
+        if !connected.contains(&known.author) {
+            sources.push(known.author.clone());
+        }
+        sources.retain(|id| *id != self.me);
+
+        tokio::spawn(async move {
+            let file = known.file;
+            self.emit_file(&file, None);
+            let mut error = None;
+            let mut done = false;
+            for source in sources {
+                match self.fetch_from(&source, &file).await {
+                    Ok(Fetched::Done) => {
+                        done = true;
+                        break;
+                    }
+                    Ok(Fetched::NotHere) => {}
+                    Err(e) => {
+                        tracing::debug!("download of {} from {source} failed: {e:#}", file.name);
+                        error.get_or_insert(format!("{e}"));
+                    }
+                }
+            }
+            self.downloading.lock().unwrap().remove(&file.hash);
+            if done {
+                self.wanted.lock().unwrap().remove(&file.hash);
+                self.emit_file(&file, None);
+            } else {
+                // Stays wanted; tried again when someone connects.
+                self.emit_file(&file, error);
+            }
+        });
+    }
+
+    async fn fetch_from(&self, source: &str, file: &FileRef) -> anyhow::Result<Fetched> {
+        let group = self.group_id().ok_or_else(|| anyhow!("not in a group"))?;
+        // Someone we can't reach simply doesn't have it for now.
+        let Some(addr) = self.addr_for(source) else {
+            return Ok(Fetched::NotHere);
+        };
+        let Ok(Ok(conn)) = tokio::time::timeout(
+            Duration::from_secs(15),
+            self.endpoint.connect(addr, ALPN_FILES),
+        )
+        .await
+        else {
+            return Ok(Fetched::NotHere);
+        };
+        let (mut send, mut recv) = conn.open_bi().await?;
+        files::write_request(
+            &mut send,
+            &Request {
+                group,
+                hash: file.hash.clone(),
+                offset: self.files.partial_len(&file.hash),
+            },
+        )
+        .await?;
+        send.finish()?;
+
+        let mut last = std::time::Instant::now();
+        let result = files::receive(&mut recv, &self.files, file, |have| {
+            self.downloading
+                .lock()
+                .unwrap()
+                .insert(file.hash.clone(), have);
+            if last.elapsed() > Duration::from_millis(250) {
+                last = std::time::Instant::now();
+                self.emit(NodeEvent::File {
+                    hash: file.hash.clone(),
+                    state: FileState::Downloading,
+                    have,
+                    size: file.size,
+                    error: None,
+                });
+            }
+        })
+        .await;
+        conn.close(0u32.into(), b"done");
+        result
+    }
+
+    /// Answers file requests, but only from members, and only for files that
+    /// were sent in this group.
+    async fn serve_files(self: Arc<Self>, conn: Connection) -> anyhow::Result<()> {
+        let remote = key_hex(&conn.remote_id());
+        if !self.state.lock().unwrap().is_member(&remote) {
+            conn.close(2u32.into(), b"not a member");
+            bail!("refused files to {remote}");
+        }
+        let (mut send, mut recv) = conn.accept_bi().await?;
+        let request = files::read_request(&mut recv).await?;
+        let path = (Some(&request.group) == self.group_id().as_ref()
+            && self.known_file(&request.hash).is_some())
+        .then(|| self.local_file(&request.hash))
+        .flatten();
+        files::serve(&mut send, path.as_deref(), request.offset).await?;
+        tokio::time::timeout(Duration::from_secs(30), conn.closed())
+            .await
+            .ok();
+        Ok(())
+    }
+
     fn require_manager(&self) -> anyhow::Result<()> {
         if self.state.lock().unwrap().can_manage(&self.me) {
             Ok(())
@@ -898,7 +1293,12 @@ impl Inner {
 
     fn view(&self, row: &StoredEvent) -> Option<MessageView> {
         let p = &row.event.payload;
-        let Body::Message { channel, text } = &p.body else {
+        let Body::Message {
+            channel,
+            text,
+            files: attached,
+        } = &p.body
+        else {
             return None;
         };
         let state = self.state.lock().unwrap();
@@ -915,6 +1315,7 @@ impl Inner {
             received_at: row.received_at,
             late: p.author != self.me && row.received_at - p.ts > LATE_AFTER_MS,
             mine: p.author == self.me,
+            files: attached.iter().map(|f| self.file_view(f)).collect(),
         })
     }
 
@@ -996,7 +1397,16 @@ impl Inner {
 
         if deleted {
             // nothing to show
-        } else if matches!(event.payload.body, Body::Message { .. }) {
+        } else if let Body::Message {
+            files: attached, ..
+        } = &event.payload.body
+        {
+            for file in attached {
+                self.remember_file(file, &author);
+                if file.size <= AUTO_DOWNLOAD && self.local_file(&file.hash).is_none() {
+                    self.wanted.lock().unwrap().insert(file.hash.clone());
+                }
+            }
             let row = StoredEvent {
                 rid: 0,
                 event,
@@ -1014,6 +1424,7 @@ impl Inner {
 
         self.pass_on(from, &author);
         self.finish_if_deleted();
+        self.retry_wanted();
     }
 
     /// A peer tells us a slot was erased. Only believed for deleted channels,

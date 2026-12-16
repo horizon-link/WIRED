@@ -369,6 +369,7 @@ mod tests {
                 body: Body::Message {
                     channel: "c".into(),
                     text: text.into(),
+                    files: Vec::new(),
                 },
             },
         )
@@ -441,6 +442,7 @@ mod erase_tests {
                 body: Body::Message {
                     channel: channel.into(),
                     text: "secret".into(),
+                    files: Vec::new(),
                 },
             },
         )

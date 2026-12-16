@@ -1,4 +1,15 @@
-import type { AppInfo, Channel, GroupInfo, Member, Message, MessagePage, NodeEvent, Status, UpdateInfo } from "./types";
+import type {
+  AppInfo,
+  Channel,
+  GroupInfo,
+  LinkPreview,
+  Member,
+  Message,
+  MessagePage,
+  NodeEvent,
+  Status,
+  UpdateInfo,
+} from "./types";
 
 /** Everything the UI can ask of the peer-to-peer node running in the desktop app. */
 export interface Bridge {
@@ -33,17 +44,49 @@ export interface Bridge {
   saveAppearance(json: string): Promise<void>;
   /** Text size: zooms the whole window (1 = normal). */
   setZoom(scale: number): Promise<void>;
+  // --- files
+  /** The system file picker. Empty if cancelled. */
+  pickFiles(): Promise<string[]>;
+  sendFiles(channel: string, text: string, paths: string[]): Promise<Message>;
+  /** A pasted or dropped file, sent from memory. */
+  sendBytes(channel: string, text: string, name: string, bytes: Uint8Array): Promise<Message>;
+  /** Sends copied files or a copied picture. Null if the clipboard has neither. */
+  pasteClipboard(channel: string): Promise<Message | null>;
+  download(hash: string): Promise<void>;
+  /** A URL the window can show (pictures, videos), once the file is here. */
+  fileUrl(hash: string): Promise<string | null>;
+  /** A URL the window can play a video or audio file from. */
+  mediaUrl(hash: string, mime: string): Promise<string | null>;
+  fileHead(hash: string): Promise<string | null>;
+  openFile(hash: string, name: string): Promise<void>;
+  /** Asks where to save. False if cancelled. */
+  saveFile(hash: string, name: string): Promise<boolean>;
+  openFilesFolder(): Promise<void>;
+  linkPreview(url: string): Promise<LinkPreview | null>;
+  backgroundUrl(): Promise<string | null>;
+  /** Lets the person choose a background picture. Null if cancelled. */
+  pickBackground(): Promise<string | null>;
+  /** Opens a web link in the normal browser. */
+  openUrl(url: string): Promise<void>;
+  /**
+   * Files dragged onto the window from the computer, with their paths. Null when
+   * the window can't tell (in a plain browser), so the page handles drops itself.
+   */
+  onFileDrop: ((handler: (event: FileDrop) => void) => Promise<() => void>) | null;
   /** Fires when a startup check finds a newer version. */
   onUpdate(handler: (info: UpdateInfo) => void): Promise<() => void>;
 }
+
+export type FileDrop = { type: "over" } | { type: "leave" } | { type: "drop"; paths: string[] };
 
 export function inTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
 async function tauriBridge(): Promise<Bridge> {
-  const { invoke } = await import("@tauri-apps/api/core");
+  const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
+  const asUrl = (path: string | null) => (path ? convertFileSrc(path) : null);
   return {
     status: () => invoke("status"),
     createGroup: (groupName, name) => invoke("create_group", { groupName, name }),
@@ -72,6 +115,37 @@ async function tauriBridge(): Promise<Bridge> {
     loadAppearance: () => invoke("load_appearance"),
     saveAppearance: (json) => invoke("save_appearance", { json }),
     setZoom: (scale) => invoke("set_zoom", { scale }),
+    pickFiles: () => invoke("pick_files"),
+    sendFiles: (channel, text, paths) => invoke("send_files", { channel, text, paths }),
+    sendBytes: (channel, text, name, bytes) =>
+      invoke("send_bytes", bytes, {
+        headers: {
+          "x-channel": encodeURIComponent(channel),
+          "x-text": encodeURIComponent(text),
+          "x-name": encodeURIComponent(name),
+        },
+      }),
+    pasteClipboard: (channel) => invoke("paste_clipboard", { channel }),
+    download: (hash) => invoke("download", { hash }),
+    fileUrl: async (hash) => asUrl(await invoke<string | null>("file_path", { hash })),
+    mediaUrl: (hash, mime) => invoke("media_url", { hash, mime }),
+    fileHead: (hash) => invoke("file_head", { hash }),
+    openFile: (hash, name) => invoke("open_file", { hash, name }),
+    saveFile: (hash, name) => invoke("save_file", { hash, name }),
+    openFilesFolder: () => invoke("open_files_folder"),
+    linkPreview: (url) => invoke("link_preview", { url }),
+    backgroundUrl: async () => asUrl(await invoke<string | null>("background_path")),
+    pickBackground: async () => asUrl(await invoke<string | null>("pick_background")),
+    openUrl: (url) => invoke("open_url", { url }),
+    onFileDrop: async (handler) => {
+      const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+      return getCurrentWebview().onDragDropEvent((e) => {
+        const p = e.payload;
+        if (p.type === "drop") handler({ type: "drop", paths: p.paths });
+        else if (p.type === "leave") handler({ type: "leave" });
+        else handler({ type: "over" });
+      });
+    },
     onUpdate: (handler) => listen<UpdateInfo>("wired-update", (e) => handler(e.payload)),
   };
 }

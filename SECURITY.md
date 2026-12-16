@@ -30,6 +30,16 @@ with the others. This page says plainly what that protects and what it doesn't.
 - **Encrypted in transit.** Connections use QUIC with TLS 1.3, authenticated by
   the devices' keys. When a direct connection isn't possible, traffic goes
   through a relay, but the relay only sees encrypted data.
+- **Files are checked.** A message carries each file's BLAKE3 fingerprint, and
+  the file only counts as received if its bytes match. Files are only sent to
+  members, and only files that were shared in the group. WIRED opens programs
+  and scripts only by saving them, never by running them.
+- **Videos play from a private local server.** It listens only on 127.0.0.1,
+  under a random path made fresh each time WIRED starts, and serves only files
+  WIRED already has.
+- **Link previews are off by default.** Turning them on lets the sites you get
+  links to see your IP address. WIRED never fetches addresses on your own
+  computer or home network for a preview.
 - **The app only shows its own bundled UI**, under a strict
   Content-Security-Policy. Links in messages open in your normal browser, and
   only `http(s)` links are clickable.

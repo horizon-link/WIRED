@@ -1,0 +1,401 @@
+//! Files sent in messages.
+//!
+//! A message only carries a [`FileRef`]: name, size, type and the file's BLAKE3
+//! hash. The bytes travel separately, on their own connection, when someone
+//! asks for them. Small files are fetched as soon as the message arrives, so
+//! previews show right away; bigger ones only when someone clicks Download.
+//! There's no size limit: a 50 GB file is streamed straight from the sender's
+//! disk, and an interrupted download picks up where it stopped.
+//!
+//! Anyone who has the whole file can pass it on, not only the person who sent
+//! it. Whoever receives it checks the hash, so nobody along the way can swap
+//! the contents. Files stay on your computer even if their channel or group is
+//! deleted.
+
+use std::{
+    fs,
+    io::{Read, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, anyhow, bail};
+use iroh::endpoint::{RecvStream, SendStream};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+/// Identifies the file transfer protocol during the connection handshake.
+pub const ALPN_FILES: &[u8] = b"wired/files/1";
+/// Files up to this size download by themselves, for previews.
+pub const AUTO_DOWNLOAD: u64 = 10 * 1024 * 1024;
+/// Files up to this size are copied into WIRED's folder when sent. Bigger ones
+/// are shared from where they are, so a 50 GB file isn't duplicated.
+pub const COPY_LIMIT: u64 = 100 * 1024 * 1024;
+pub const MAX_FILES_PER_MESSAGE: usize = 10;
+pub const MAX_FILE_NAME: usize = 255;
+
+/// A file attached to a message.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FileRef {
+    /// BLAKE3 of the contents, hex.
+    pub hash: String,
+    pub name: String,
+    pub size: u64,
+    /// Like `image/png`. Only a hint for how to show it.
+    pub mime: String,
+}
+
+impl FileRef {
+    pub fn within_limits(&self) -> bool {
+        self.hash.len() == 64
+            && self.hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && !self.name.is_empty()
+            && self.name.chars().count() <= MAX_FILE_NAME
+            && self.mime.len() <= 100
+    }
+}
+
+/// Request on a file connection: "send me `hash`, starting at byte `offset`".
+#[derive(Serialize, Deserialize, Debug)]
+pub(crate) struct Request {
+    pub group: String,
+    pub hash: String,
+    pub offset: u64,
+}
+
+/// Hashes a file on disk. Uses every core, so big files go quickly.
+pub fn hash_file(path: &Path) -> anyhow::Result<String> {
+    let mut hasher = blake3::Hasher::new();
+    hasher
+        .update_mmap_rayon(path)
+        .with_context(|| format!("couldn't read {}", path.display()))?;
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+pub fn hash_bytes(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+pub fn mime_for(name: &str) -> String {
+    mime_guess::from_path(name)
+        .first_raw()
+        .unwrap_or("application/octet-stream")
+        .to_string()
+}
+
+/// Kinds of file that run something when opened. WIRED only offers to save
+/// these, never to open them.
+const RISKY: &[&str] = &[
+    "exe", "msi", "msix", "bat", "cmd", "com", "scr", "pif", "cpl", "msc", "ps1", "psm1", "vbs",
+    "vbe", "js", "jse", "wsf", "wsh", "hta", "lnk", "url", "reg", "jar", "sh", "bash", "zsh",
+    "fish", "csh", "run", "bin", "appimage", "desktop", "deb", "rpm", "apk", "app", "dmg", "pkg",
+    "command", "py", "pyw", "pl", "rb", "dll", "so", "sys", "iso", "img",
+];
+
+pub fn is_risky(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    // No extension at all could be a program too.
+    ext.is_none_or(|e| RISKY.contains(&e.as_str()))
+}
+
+/// A file name that's safe to show and to save as: no folders, no control
+/// characters.
+pub fn clean_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_FILE_NAME)
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').to_string();
+    if cleaned.is_empty() {
+        "file".into()
+    } else {
+        cleaned
+    }
+}
+
+/// Where WIRED keeps files: complete ones are named by their hash, and
+/// downloads in progress end in `.part`.
+#[derive(Clone, Debug)]
+pub struct FileStore {
+    dir: PathBuf,
+}
+
+impl FileStore {
+    pub fn new(dir: PathBuf) -> anyhow::Result<Self> {
+        fs::create_dir_all(&dir)?;
+        Ok(Self { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub fn complete(&self, hash: &str) -> PathBuf {
+        self.dir.join(hash)
+    }
+
+    pub fn partial(&self, hash: &str) -> PathBuf {
+        self.dir.join(format!("{hash}.part"))
+    }
+
+    pub fn has_complete(&self, hash: &str) -> bool {
+        self.complete(hash).is_file()
+    }
+
+    /// Bytes already downloaded of an unfinished file.
+    pub fn partial_len(&self, hash: &str) -> u64 {
+        fs::metadata(self.partial(hash))
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
+    /// Saves bytes under their hash (pasted or dropped files).
+    pub fn put_bytes(&self, bytes: &[u8]) -> anyhow::Result<String> {
+        let hash = hash_bytes(bytes);
+        let path = self.complete(&hash);
+        if !path.exists() {
+            let tmp = self.dir.join(format!("{hash}.tmp"));
+            fs::write(&tmp, bytes)?;
+            fs::rename(&tmp, &path)?;
+        }
+        Ok(hash)
+    }
+
+    /// Copies a file in under its hash.
+    pub fn copy_in(&self, source: &Path, hash: &str) -> anyhow::Result<()> {
+        let path = self.complete(hash);
+        if !path.exists() {
+            let tmp = self.dir.join(format!("{hash}.tmp"));
+            fs::copy(source, &tmp)?;
+            fs::rename(&tmp, &path)?;
+        }
+        Ok(())
+    }
+}
+
+// --- the wire -----------------------------------------------------------------------
+
+const OK: u8 = 0;
+const NOT_HERE: u8 = 1;
+
+pub(crate) async fn write_request(send: &mut SendStream, request: &Request) -> anyhow::Result<()> {
+    let bytes = serde_json::to_vec(request)?;
+    send.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
+    send.write_all(&bytes).await?;
+    Ok(())
+}
+
+pub(crate) async fn read_request(recv: &mut RecvStream) -> anyhow::Result<Request> {
+    let mut len = [0u8; 4];
+    recv.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > 4096 {
+        bail!("request too large");
+    }
+    let mut buf = vec![0u8; len];
+    recv.read_exact(&mut buf).await?;
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+/// Answers a request: "not here", or the file's bytes from `offset` on.
+pub(crate) async fn serve(
+    send: &mut SendStream,
+    path: Option<&Path>,
+    offset: u64,
+) -> anyhow::Result<()> {
+    let opened = match path {
+        Some(path) => tokio::fs::File::open(path).await.ok(),
+        None => None,
+    };
+    let Some(mut file) = opened else {
+        send.write_all(&[NOT_HERE]).await?;
+        send.finish()?;
+        return Ok(());
+    };
+    let size = file.metadata().await?.len();
+    let offset = offset.min(size);
+    send.write_all(&[OK]).await?;
+    send.write_all(&(size - offset).to_be_bytes()).await?;
+    file.seek(SeekFrom::Start(offset)).await?;
+    tokio::io::copy(&mut file, send).await?;
+    send.finish()?;
+    Ok(())
+}
+
+/// What happened when asking one peer for a file.
+pub(crate) enum Fetched {
+    Done,
+    NotHere,
+}
+
+/// Reads the answer to a request into the `.part` file, reporting progress.
+/// Checks the hash at the end and moves the file into place.
+pub(crate) async fn receive(
+    recv: &mut RecvStream,
+    store: &FileStore,
+    file: &FileRef,
+    mut progress: impl FnMut(u64),
+) -> anyhow::Result<Fetched> {
+    let mut status = [0u8; 1];
+    recv.read_exact(&mut status).await?;
+    if status[0] != OK {
+        return Ok(Fetched::NotHere);
+    }
+    let mut remaining = [0u8; 8];
+    recv.read_exact(&mut remaining).await?;
+    let remaining = u64::from_be_bytes(remaining);
+
+    let part = store.partial(&file.hash);
+    let have = store.partial_len(&file.hash);
+    if have + remaining != file.size {
+        bail!("the other side has a different file");
+    }
+    let mut out = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&part)
+        .await?;
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut got = have;
+    while got < file.size {
+        let n = recv
+            .read(&mut buf)
+            .await?
+            .ok_or_else(|| anyhow!("the connection closed early"))?;
+        out.write_all(&buf[..n]).await?;
+        got += n as u64;
+        progress(got);
+    }
+    out.flush().await?;
+    out.sync_all().await?;
+    drop(out);
+
+    let (store2, hash, part2) = (store.clone(), file.hash.clone(), part.clone());
+    let actual = tokio::task::spawn_blocking(move || hash_file(&part2)).await??;
+    if actual != hash {
+        let _ = fs::remove_file(&part);
+        bail!("the download didn't match, so it was thrown away");
+    }
+    fs::rename(&part, store2.complete(&hash))?;
+    Ok(Fetched::Done)
+}
+
+/// The first `max` bytes of a file, as text if it is text.
+pub fn head_text(path: &Path, max: usize) -> anyhow::Result<Option<String>> {
+    let mut buf = Vec::with_capacity(max);
+    fs::File::open(path)?
+        .take(max as u64)
+        .read_to_end(&mut buf)?;
+    // Cut a multi-byte character split at the end, then check it's text.
+    let text = match std::str::from_utf8(&buf) {
+        Ok(t) => t.to_string(),
+        Err(e) if e.error_len().is_none() => {
+            String::from_utf8_lossy(&buf[..e.valid_up_to()]).into()
+        }
+        Err(_) => return Ok(None),
+    };
+    if text.contains('\0') {
+        return Ok(None);
+    }
+    Ok(Some(text))
+}
+
+/// Copies a finished file somewhere the person chose.
+pub fn export(from: &Path, to: &Path) -> anyhow::Result<()> {
+    let tmp = to.with_extension("wired-saving");
+    fs::copy(from, &tmp)?;
+    fs::File::open(&tmp)?.sync_all()?;
+    fs::rename(&tmp, to)?;
+    Ok(())
+}
+
+/// Writes `len` bytes of `seed`-derived data, for tests that need big files.
+#[doc(hidden)]
+pub fn write_test_file(path: &Path, len: u64, seed: u8) -> anyhow::Result<()> {
+    let mut f = fs::File::create(path)?;
+    let block: Vec<u8> = (0..65536u32)
+        .map(|i| (i as u8).wrapping_mul(31) ^ seed)
+        .collect();
+    let mut left = len;
+    while left > 0 {
+        let n = left.min(block.len() as u64) as usize;
+        f.write_all(&block[..n])?;
+        left -= n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_risky() {
+        assert!(is_risky("setup.EXE"));
+        assert!(is_risky("run.sh"));
+        assert!(is_risky("README"));
+        assert!(!is_risky("photo.jpg"));
+        assert!(!is_risky("notes.pdf"));
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(clean_file_name("C:\\Users\\x\\photo.png"), "photo.png");
+        assert_eq!(clean_file_name("a\u{0}b.txt"), "ab.txt");
+        assert_eq!(clean_file_name(".."), "file");
+    }
+
+    #[test]
+    fn hashing_a_file_matches_hashing_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.bin");
+        write_test_file(&path, 300_000, 7).unwrap();
+        assert_eq!(
+            hash_file(&path).unwrap(),
+            hash_bytes(&fs::read(&path).unwrap())
+        );
+    }
+
+    #[test]
+    fn text_heads_stop_at_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = dir.path().join("a.rs");
+        fs::write(&text, "fn main() {}\n// ü").unwrap();
+        assert_eq!(
+            head_text(&text, 100).unwrap().unwrap(),
+            "fn main() {}\n// ü"
+        );
+        // cut inside the two-byte ü
+        assert_eq!(head_text(&text, 17).unwrap().unwrap(), "fn main() {}\n// ");
+        let bin = dir.path().join("b.bin");
+        fs::write(&bin, [0u8, 159, 146, 150]).unwrap();
+        assert!(head_text(&bin, 100).unwrap().is_none());
+    }
+
+    #[test]
+    fn refs_are_checked() {
+        let good = FileRef {
+            hash: "a".repeat(64),
+            name: "x.png".into(),
+            size: 1,
+            mime: "image/png".into(),
+        };
+        assert!(good.within_limits());
+        assert!(
+            !FileRef {
+                hash: "zz".into(),
+                ..good.clone()
+            }
+            .within_limits()
+        );
+        assert!(
+            !FileRef {
+                name: String::new(),
+                ..good
+            }
+            .within_limits()
+        );
+    }
+}

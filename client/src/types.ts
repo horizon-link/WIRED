@@ -38,6 +38,33 @@ export interface Message {
   mine: boolean;
   /** Lines the app prints itself (command output). Never sent. */
   system?: boolean;
+  files: FileView[];
+}
+
+export type FileState = "ready" | "downloading" | "waiting" | "remote";
+
+export interface FileView {
+  hash: string;
+  name: string;
+  size: number;
+  mime: string;
+  state: FileState;
+  /** Bytes downloaded so far. */
+  have: number;
+  /** A program or script: only offer to save it. */
+  risky: boolean;
+  /** Set by the app when a download failed. */
+  error?: string | null;
+}
+
+export interface LinkPreview {
+  url: string;
+  site: string;
+  title: string | null;
+  description: string | null;
+  image: string | null;
+  /** A video page, like YouTube: the picture gets a play mark. */
+  video: boolean;
 }
 
 export interface MessagePage {
@@ -59,6 +86,7 @@ export interface Member {
 
 export type NodeEvent =
   | { type: "message"; message: Message }
+  | { type: "file"; hash: string; state: FileState; have: number; size: number; error: string | null }
   | { type: "group" }
   | { type: "channels" }
   | { type: "members" };

@@ -17,6 +17,7 @@ function msg(id: string, ts: number, extra: Partial<Message> = {}): Message {
     received_at: ts,
     late: false,
     mine: false,
+    files: [],
     ...extra,
   };
 }

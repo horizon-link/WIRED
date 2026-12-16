@@ -95,3 +95,51 @@ export function ago(ms: number, now = Date.now()): string {
   const days = Math.round(hours / 24);
   return days === 1 ? "yesterday" : `${days} days ago`;
 }
+
+/** 1.4 MB, 820 KB, 2.3 GB. */
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+}
+
+export type Segment =
+  | { kind: "text"; text: string }
+  | { kind: "inline"; code: string }
+  | { kind: "block"; code: string; lang: string };
+
+/** Splits out ```fenced``` code blocks and `inline` code. */
+export function splitCode(text: string): Segment[] {
+  const out: Segment[] = [];
+  const fence = /```([\w+#.-]*)[^\S\n]*\n?([\s\S]*?)```/g;
+  let last = 0;
+  const pushText = (t: string) => {
+    let i = 0;
+    for (const m of t.matchAll(/`([^`\n]+)`/g)) {
+      const at = m.index ?? 0;
+      if (at > i) out.push({ kind: "text", text: t.slice(i, at) });
+      out.push({ kind: "inline", code: m[1] });
+      i = at + m[0].length;
+    }
+    if (i < t.length) out.push({ kind: "text", text: t.slice(i) });
+  };
+  for (const m of text.matchAll(fence)) {
+    const at = m.index ?? 0;
+    if (at > last) pushText(text.slice(last, at));
+    out.push({ kind: "block", lang: m[1].toLowerCase(), code: m[2].replace(/\n$/, "") });
+    last = at + m[0].length;
+  }
+  if (last < text.length) pushText(text.slice(last));
+  return out;
+}
+
+/** The first link in a message, for a preview under it. */
+export function firstLink(text: string): string | null {
+  return splitLinks(text).find((p) => p.href)?.href ?? null;
+}

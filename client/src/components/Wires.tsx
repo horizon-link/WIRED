@@ -54,7 +54,7 @@ export function Wires() {
           </feMerge>
         </filter>
       </defs>
-      <rect width="1200" height="600" fill="url(#sky)" />
+      <rect className="sky" width="1200" height="600" fill="url(#sky)" />
       <line x1="0" y1="318" x2="1200" y2="318" className="horizon" />
 
       {POLES.map((p) => (

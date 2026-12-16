@@ -71,11 +71,29 @@ export function systemLine(channelId: string, text: string, now = Date.now()): M
     late: false,
     mine: false,
     system: true,
+    files: [],
   };
 }
 
 function totalUnread(unread: Record<string, number>): number {
   return Object.values(unread).reduce((a, b) => a + b, 0);
+}
+
+/** A download moved along: update that file wherever it's shown. */
+function withFile(state: ChatState, e: Extract<NodeEvent, { type: "file" }>): ChatState {
+  let changed = false;
+  const messages: Record<string, Message[]> = {};
+  for (const [channel, list] of Object.entries(state.messages)) {
+    messages[channel] = list.map((m) => {
+      if (!m.files?.some((f) => f.hash === e.hash)) return m;
+      changed = true;
+      return {
+        ...m,
+        files: m.files.map((f) => (f.hash === e.hash ? { ...f, state: e.state, have: e.have, error: e.error } : f)),
+      };
+    });
+  }
+  return changed ? { ...state, messages } : state;
 }
 
 export function reducer(state: ChatState, action: Action): ChatState {
@@ -136,6 +154,7 @@ export function reducer(state: ChatState, action: Action): ChatState {
     }
 
     case "event": {
+      if (action.event.type === "file") return withFile(state, action.event);
       if (action.event.type !== "message") return state;
       const m = action.event.message;
       const list = state.messages[m.channel];

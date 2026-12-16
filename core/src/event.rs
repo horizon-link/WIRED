@@ -11,6 +11,8 @@
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
 
+use crate::files::{FileRef, MAX_FILES_PER_MESSAGE};
+
 /// Bumped only for changes older apps can't understand at all.
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -48,6 +50,9 @@ pub enum Body {
     Message {
         channel: String,
         text: String,
+        /// Attached files. Older apps ignore this and show only the text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileRef>,
     },
     /// The owner makes a member an admin, or takes it back.
     Role {
@@ -162,7 +167,11 @@ fn within_limits(body: &Body) -> bool {
         Body::Genesis { group_name, name } => short(group_name) && short(name),
         Body::Profile { name } | Body::Join { name, .. } => short(name),
         Body::Channel { name, .. } | Body::RenameChannel { name, .. } => short(name),
-        Body::Message { text, .. } => text.chars().count() <= MAX_TEXT_CHARS,
+        Body::Message { text, files, .. } => {
+            text.chars().count() <= MAX_TEXT_CHARS
+                && files.len() <= MAX_FILES_PER_MESSAGE
+                && files.iter().all(FileRef::within_limits)
+        }
         Body::Role { member, .. } => member.len() <= 64,
         Body::DeleteChannel { channel } => channel.len() <= 64,
         Body::OrderChannels { channels } => {
@@ -231,6 +240,7 @@ mod tests {
             Body::Message {
                 channel: "c".into(),
                 text: "hello".into(),
+                files: Vec::new(),
             },
         );
         let event = SignedEvent::create(&key, &p).verify().unwrap();
@@ -246,6 +256,7 @@ mod tests {
             Body::Message {
                 channel: "c".into(),
                 text: "hello".into(),
+                files: Vec::new(),
             },
         );
         let mut signed = SignedEvent::create(&key, &p);
@@ -271,6 +282,7 @@ mod tests {
             Body::Message {
                 channel: "c".into(),
                 text,
+                files: Vec::new(),
             },
         );
         let signed = SignedEvent::create(&key, &p);

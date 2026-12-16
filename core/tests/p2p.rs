@@ -369,3 +369,193 @@ async fn deleting_the_group_reaches_members_who_were_offline() {
     assert!(!disk_contains(da.path(), "remember this"));
     assert!(!disk_contains(db.path(), "remember this"));
 }
+
+// --- files -----------------------------------------------------------------------
+
+fn file_state(node: &Node, hash: &str) -> Option<wired_core::node::FileState> {
+    node.messages(&chat(node), None, 100)
+        .unwrap()
+        .messages
+        .iter()
+        .flat_map(|m| m.files.clone())
+        .find(|f| f.hash == hash)
+        .map(|f| f.state)
+}
+
+#[tokio::test]
+async fn small_files_arrive_by_themselves() {
+    use wired_core::node::FileState;
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let picture = b"\x89PNG not really a png, but bytes are bytes".to_vec();
+    let sent = a
+        .send_bytes(&chat(&a), "look", "shot.png", &picture)
+        .unwrap();
+    let hash = sent.files[0].hash.clone();
+    assert_eq!(sent.files[0].mime, "image/png");
+    assert_eq!(sent.files[0].state, FileState::Ready);
+
+    until("b downloads it", || {
+        file_state(&b, &hash) == Some(FileState::Ready)
+    })
+    .await;
+    assert_eq!(std::fs::read(b.file_path(&hash).unwrap()).unwrap(), picture);
+}
+
+#[tokio::test]
+async fn big_files_wait_for_a_click_and_resume() {
+    use wired_core::node::FileState;
+    let (da, db, dc) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let (a, b) = pair(&da, &db).await;
+    // Over the auto-download size, and over the copy limit, so it's shared
+    // straight from where it is.
+    let size = wired_core::files::COPY_LIMIT + 3 * 1024 * 1024;
+    let original = dc.path().join("movie.mkv");
+    wired_core::files::write_test_file(&original, size, 42).unwrap();
+    let sent = a
+        .send_files(&chat(&a), "", vec![original.clone()])
+        .await
+        .unwrap();
+    let file = sent.files[0].clone();
+    assert_eq!(file.size, size);
+    assert_eq!(a.file_path(&file.hash).unwrap(), original, "not copied");
+
+    until("b sees the message", || {
+        file_state(&b, &file.hash).is_some()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        file_state(&b, &file.hash),
+        Some(FileState::Remote),
+        "not automatic"
+    );
+
+    // Pretend an earlier download stopped a third of the way through.
+    let bytes = std::fs::read(&original).unwrap();
+    std::fs::create_dir_all(db.path().join("files")).unwrap();
+    std::fs::write(
+        db.path().join("files").join(format!("{}.part", file.hash)),
+        &bytes[..(size / 3) as usize],
+    )
+    .unwrap();
+
+    b.download(&file.hash).unwrap();
+    until("b finishes", || {
+        file_state(&b, &file.hash) == Some(FileState::Ready)
+    })
+    .await;
+    assert!(std::fs::read(b.file_path(&file.hash).unwrap()).unwrap() == bytes);
+}
+
+#[tokio::test]
+async fn a_friend_passes_files_along_and_bad_bytes_are_refused() {
+    use wired_core::node::FileState;
+    let (da, db, dc) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let (a, b) = pair(&da, &db).await;
+    let doc = vec![7u8; 12 * 1024 * 1024]; // over the auto-download size
+    let sent = a.send_bytes(&chat(&a), "", "notes.pdf", &doc).unwrap();
+    let hash = sent.files[0].hash.clone();
+    until("b sees it", || file_state(&b, &hash).is_some()).await;
+    b.download(&hash).unwrap();
+    until("b has it", || {
+        file_state(&b, &hash) == Some(FileState::Ready)
+    })
+    .await;
+
+    // C joins through B. A goes away.
+    let invite = b.create_invite(24).await.unwrap();
+    let c = open(dc.path()).await;
+    c.join(&invite, "mika").unwrap();
+    until("c is in", || !c.channels().is_empty()).await;
+    until("c sees the file", || file_state(&c, &hash).is_some()).await;
+    a.shutdown().await;
+
+    // B's copy gets damaged on disk: C must refuse it.
+    let b_copy = b.file_path(&hash).unwrap();
+    let mut damaged = doc.clone();
+    damaged[1000] = 8;
+    std::fs::write(&b_copy, &damaged).unwrap();
+    let mut events = c.subscribe();
+    c.download(&hash).unwrap();
+    let refused = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Ok(wired_core::NodeEvent::File { error: Some(e), .. }) = events.recv().await {
+                break e;
+            }
+        }
+    })
+    .await
+    .expect("c reports the bad download");
+    assert!(refused.contains("didn't match"), "{refused}");
+    assert_ne!(file_state(&c, &hash), Some(FileState::Ready));
+
+    // Once B has the real file again, C gets it from B.
+    std::fs::write(&b_copy, &doc).unwrap();
+    until("c gets it from b", || {
+        file_state(&c, &hash) == Some(FileState::Ready)
+    })
+    .await;
+    assert!(std::fs::read(c.file_path(&hash).unwrap()).unwrap() == doc);
+}
+
+#[tokio::test]
+async fn deleting_a_channel_keeps_downloaded_files() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let clips = a.create_channel("clips").unwrap().id;
+    until("b sees clips", || find(&b, "clips").is_some()).await;
+    let sent = a.send_bytes(&clips, "", "clip.mp4", b"tiny video").unwrap();
+    let hash = sent.files[0].hash.clone();
+    until("b downloads it", || b.file_path(&hash).is_some()).await;
+    a.delete_channel(&clips).unwrap();
+    until("b drops clips", || find(&b, "clips").is_none()).await;
+    assert!(b.file_path(&hash).is_some(), "the file stays");
+}
+
+#[tokio::test]
+async fn strangers_get_no_files() {
+    let da = TempDir::new().unwrap();
+    let a = open(da.path()).await;
+    let group = a.create_group("friends", "ana").unwrap().id;
+    let sent = a
+        .send_bytes(&chat(&a), "", "secret.txt", b"top secret")
+        .unwrap();
+
+    // Someone outside the group who knows the address, the group and the hash.
+    let stranger = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let conn = stranger
+        .connect(a.addr(), wired_core::files::ALPN_FILES)
+        .await
+        .unwrap();
+    let got = async {
+        let (mut send, mut recv) = conn.open_bi().await?;
+        let request = serde_json::to_vec(&serde_json::json!({
+            "group": group, "hash": sent.files[0].hash, "offset": 0
+        }))?;
+        send.write_all(&(request.len() as u32).to_be_bytes())
+            .await?;
+        send.write_all(&request).await?;
+        send.finish()?;
+        anyhow::Ok(recv.read_to_end(1 << 20).await?)
+    }
+    .await;
+    // Either refused outright, or answered without the file.
+    if let Ok(bytes) = got {
+        assert!(!bytes.windows(10).any(|w| w == b"top secret"));
+    }
+}

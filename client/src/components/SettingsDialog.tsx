@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorText, type Bridge } from "../bridge";
+import { applyAppearance } from "../lib/appearance";
+import { useAppearance } from "../lib/context";
 import type { UpdateInfo } from "../types";
 import { AppearancePanel } from "./AppearancePanel";
 import { Dialog } from "./Dialog";
@@ -81,6 +83,17 @@ export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }:
             {update?.available && <UpdateRow bridge={bridge} update={update} />}
           </section>
 
+          <section className="settings-section" aria-labelledby="settings-files">
+            <h3 id="settings-files">Files</h3>
+            <p className="field-hint">Files you get are kept here, even if their channel is deleted.</p>
+            <div className="settings-actions">
+              <button type="button" className="ghost" onClick={() => bridge.openFilesFolder().catch(() => undefined)}>
+                Open files folder
+              </button>
+            </div>
+            <LinkPreviewsToggle bridge={bridge} />
+          </section>
+
           <section className="settings-section" aria-labelledby="settings-key">
             <h3 id="settings-key">Your key</h3>
             <p className="field-hint">You'll need it to use WIRED on another computer.</p>
@@ -129,5 +142,26 @@ export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }:
         </button>
       </div>
     </Dialog>
+  );
+}
+
+function LinkPreviewsToggle({ bridge }: { bridge: Bridge }) {
+  const look = useAppearance();
+  return (
+    <label className="check">
+      <input
+        type="checkbox"
+        checked={look.linkPreviews}
+        onChange={(e) => {
+          const next = { ...look, linkPreviews: e.target.checked };
+          applyAppearance(next);
+          bridge.saveAppearance(JSON.stringify(next)).catch(() => undefined);
+        }}
+      />
+      <span>
+        Show link previews
+        <span className="field-hint block">Fetches the title and picture of links. The site sees your IP address.</span>
+      </span>
+    </label>
   );
 }

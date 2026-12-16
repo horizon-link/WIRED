@@ -3,7 +3,42 @@
 // `?demo=away` starts inside a group with messages that arrived while you were offline.
 
 import type { Bridge } from "./bridge";
-import type { Channel, Member, Message, NodeEvent, Status } from "./types";
+import type { Channel, FileView, Member, Message, NodeEvent, Status } from "./types";
+
+/** A made-up picture, drawn here so the demo needs no image files. */
+function demoPicture(): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = 640;
+  canvas.height = 400;
+  const g = canvas.getContext("2d");
+  if (!g) return "";
+  const sky = g.createLinearGradient(0, 0, 0, 400);
+  sky.addColorStop(0, "#1b2a4a");
+  sky.addColorStop(1, "#e88d5a");
+  g.fillStyle = sky;
+  g.fillRect(0, 0, 640, 400);
+  g.fillStyle = "#0b0f14";
+  g.fillRect(0, 300, 640, 100);
+  g.fillRect(150, 120, 8, 200);
+  g.fillRect(110, 140, 90, 5);
+  return canvas.toDataURL("image/png");
+}
+
+const DEMO_CODE = `use std::time::Duration;
+
+/// Retries a connection until it works.
+fn main() {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        if connect().is_ok() {
+            println!("connected after {tries} tries");
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+`;
 
 export function demoBridge(preset: string | null): Bridge {
   const me = { id: "me", name: "you" };
@@ -14,9 +49,45 @@ export function demoBridge(preset: string | null): Bridge {
   const read: Record<string, number> = {};
   let seq = 0;
   const listeners = new Set<(e: NodeEvent) => void>();
+  /** Demo files: hash → where to show it from, and text for code. */
+  const files = new Map<string, { url: string | null; text?: string; view: FileView }>();
+  let background: string | null = null;
+  let fileSeq = 0;
+
+  function addFile(
+    name: string,
+    mime: string,
+    size: number,
+    url: string | null,
+    ready: boolean,
+    text?: string,
+  ): FileView {
+    fileSeq += 1;
+    const view: FileView = {
+      hash: fileSeq.toString(16).padStart(64, "0"),
+      name,
+      mime,
+      size,
+      state: ready ? "ready" : "remote",
+      have: ready ? size : 0,
+      risky: /\.(exe|sh|bat|msi)$/i.test(name),
+    };
+    files.set(view.hash, { url, text, view });
+    return view;
+  }
+
+  function withFiles(m: Message, attached: FileView[]): Message {
+    return { ...m, files: attached };
+  }
   const emit = (e: NodeEvent) => listeners.forEach((l) => l(e));
 
-  function msg(channel: string, author: { id: string; name: string }, text: string, minutesAgo: number, lateBy = 0): Message {
+  function msg(
+    channel: string,
+    author: { id: string; name: string },
+    text: string,
+    minutesAgo: number,
+    lateBy = 0,
+  ): Message {
     seq += 1;
     const ts = Date.now() - minutesAgo * 60_000;
     return {
@@ -28,12 +99,19 @@ export function demoBridge(preset: string | null): Bridge {
       received_at: ts + lateBy * 60_000,
       late: lateBy > 1,
       mine: author.id === me.id,
+      files: [],
     };
   }
 
   function makeGroup(name: string, myName: string) {
     me.name = myName;
-    status = { id: me.id, name: myName, group: { id: "g", name, created_by: me.id }, joining: false, deleted_group: null };
+    status = {
+      id: me.id,
+      name: myName,
+      group: { id: "g", name, created_by: me.id },
+      joining: false,
+      deleted_group: null,
+    };
     channels = [{ id: "chat", name: "chat" }];
     members = [{ id: me.id, name: myName, online: true, me: true, creator: true, admin: false }];
   }
@@ -47,16 +125,25 @@ export function demoBridge(preset: string | null): Bridge {
       { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true },
       { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false },
     );
-    messages.push(
-      msg("chat", me, "going offline for a bit, back tonight", 600),
-      msg("chat", kei, "ok, see you", 598),
-    );
+    messages.push(msg("chat", me, "going offline for a bit, back tonight", 600), msg("chat", kei, "ok, see you", 598));
     for (const c of channels) read[c.id] = seq;
     messages.push(
       msg("chat", kei, "server's been rock solid all day", 420, 400),
       msg("chat", mika, "found the fix for the fan noise on my old laptop", 300, 280),
       msg("chat", mika, "it was the thermal paste, 9 years old", 299, 279),
       msg("music", kei, "new playlist for late nights: https://example.org/playlist", 240, 230),
+      msg("music", mika, "this one's good https://www.youtube.com/watch?v=demo", 200, 190),
+      withFiles(msg("chat", kei, "the view from the roof tonight", 30), [
+        addFile("roof.png", "image/png", 184_320, demoPicture(), true),
+      ]),
+      withFiles(msg("chat", mika, "here's the retry loop", 20), [
+        addFile("retry.rs", "text/rust", DEMO_CODE.length, null, true, DEMO_CODE),
+      ]),
+      msg("chat", mika, "or inline: `cargo run --release`, and the whole thing:\n```rust\nlet tries = 3;\n```", 19),
+      withFiles(msg("chat", kei, "whole season, grab it when you can", 10), [
+        addFile("season-1.mkv", "video/x-matroska", 2.3 * 1024 ** 3, null, false),
+        addFile("setup.exe", "application/x-msdownload", 48 * 1024 ** 2, null, false),
+      ]),
       msg("chat", kei, "you around later?", 5),
     );
   }
@@ -167,5 +254,61 @@ export function demoBridge(preset: string | null): Bridge {
       document.body.style.zoom = String(scale);
     },
     onUpdate: async () => () => undefined,
+    pickFiles: async () => [],
+    sendFiles: async () => {
+      throw "The demo can't read files from your computer. Drop or paste one instead.";
+    },
+    sendBytes: async (channel, text, name, bytes) => {
+      const mime = name.endsWith(".png")
+        ? "image/png"
+        : name.endsWith(".jpg")
+          ? "image/jpeg"
+          : "application/octet-stream";
+      const url = URL.createObjectURL(new Blob([bytes.slice()], { type: mime }));
+      const m = withFiles(msg(channel, me, text, 0), [addFile(name, mime, bytes.length, url, true)]);
+      messages.push(m);
+      read[channel] = seq;
+      emit({ type: "message", message: m });
+      return m;
+    },
+    pasteClipboard: async () => null,
+    download: async (hash) => {
+      const file = files.get(hash);
+      if (!file) return;
+      let have = 0;
+      const step = () => {
+        have = Math.min(file.view.size, have + file.view.size / 12);
+        const done = have >= file.view.size;
+        file.view = { ...file.view, have, state: done ? "ready" : "downloading" };
+        emit({ type: "file", hash, state: file.view.state, have, size: file.view.size, error: null });
+        if (!done) setTimeout(step, 300);
+      };
+      step();
+    },
+    fileUrl: async (hash) => files.get(hash)?.url ?? null,
+    openUrl: async (url) => {
+      window.open(url, "_blank", "noopener");
+    },
+    onFileDrop: null,
+    mediaUrl: async (hash) => files.get(hash)?.url ?? null,
+    fileHead: async (hash) => files.get(hash)?.text ?? null,
+    openFile: async () => {
+      throw "The demo can't open files. Use the desktop app.";
+    },
+    saveFile: async () => false,
+    openFilesFolder: async () => undefined,
+    linkPreview: async (url) => ({
+      url,
+      site: new URL(url).hostname,
+      title: "Late nights: a playlist for staying up",
+      description: "Forty tracks of ambient, trip-hop and static. Updated every Sunday.",
+      image: demoPicture(),
+      video: url.includes("youtu"),
+    }),
+    backgroundUrl: async () => background,
+    pickBackground: async () => {
+      background = demoPicture();
+      return background;
+    },
   };
 }

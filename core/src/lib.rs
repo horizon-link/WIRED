@@ -4,10 +4,12 @@
 //! syncs with whichever members are online. See [`node`] for how sync works.
 
 pub mod event;
+pub mod files;
 pub mod node;
 pub mod state;
 pub mod store;
 
+pub use files::FileRef;
 pub use node::{
     Author, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options, Status, now_ms,
     restore_identity,

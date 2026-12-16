@@ -14,6 +14,7 @@ export type MessageStyle = "columns" | "irc" | "grouped";
 export type Corners = "square" | "rounded";
 export type TextSize = "small" | "normal" | "large";
 export type Density = "compact" | "comfortable";
+export type BackgroundMode = "off" | "theme" | "custom";
 
 export interface Appearance {
   theme: ThemeId;
@@ -23,6 +24,12 @@ export interface Appearance {
   corners: Corners;
   text: TextSize;
   density: Density;
+  /** A picture behind the messages: the theme's own art, or one you chose. */
+  background: BackgroundMode;
+  /** How faded the background is, 0 (full) to 100 (invisible). */
+  fade: number;
+  /** Fetch titles and pictures for links (the site sees your IP). */
+  linkPreviews: boolean;
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -32,6 +39,9 @@ export const DEFAULT_APPEARANCE: Appearance = {
   corners: "square",
   text: "normal",
   density: "comfortable",
+  background: "off",
+  fade: 70,
+  linkPreviews: false,
 };
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -58,6 +68,9 @@ export function parseAppearance(json: string | null): Appearance {
     corners: oneOf(raw.corners, ["square", "rounded"], d.corners),
     text: oneOf(raw.text, ["small", "normal", "large"], d.text),
     density: oneOf(raw.density, ["compact", "comfortable"], d.density),
+    background: oneOf(raw.background, ["off", "theme", "custom"], d.background),
+    fade: typeof raw.fade === "number" && raw.fade >= 0 && raw.fade <= 100 ? Math.round(raw.fade) : d.fade,
+    linkPreviews: raw.linkPreviews === true,
   };
 }
 
@@ -144,18 +157,41 @@ export const ZOOM: Record<TextSize, number> = { small: 0.9, normal: 1, large: 1.
 
 const CUSTOM_VARS = Object.keys(customPalette("#000000"));
 
+// The current settings, for components that need them (not just CSS).
+let current: Appearance = DEFAULT_APPEARANCE;
+const listeners = new Set<() => void>();
+
+export function subscribeAppearance(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function currentAppearance(): Appearance {
+  return current;
+}
+
 /** Puts the settings on the page: data attributes for CSS, and colors for Custom. */
 export function applyAppearance(a: Appearance, root: HTMLElement = document.documentElement) {
+  current = a;
+  listeners.forEach((l) => l());
   root.dataset.theme = a.theme;
   root.dataset.style = a.style;
   root.dataset.corners = a.corners;
   root.dataset.text = a.text;
   root.dataset.density = a.density;
+  root.dataset.bg = a.background;
+  root.style.setProperty("--bg-opacity", String((100 - a.fade) / 100));
   if (a.theme === "custom") {
     for (const [name, value] of Object.entries(customPalette(a.custom))) root.style.setProperty(name, value);
   } else {
     for (const name of CUSTOM_VARS) root.style.removeProperty(name);
   }
+}
+
+/** The picture for "My picture" backgrounds. */
+export function setBackgroundImage(url: string | null, root: HTMLElement = document.documentElement) {
+  if (url) root.style.setProperty("--bg-image", `url("${url.replace(/"/g, "%22")}")`);
+  else root.style.removeProperty("--bg-image");
 }
 
 // --- avatars ----------------------------------------------------------------------------

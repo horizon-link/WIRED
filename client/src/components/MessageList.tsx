@@ -1,6 +1,8 @@
-import { memo, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
 import { avatarHue, initials } from "../lib/appearance";
-import { buildStream, formatTime, splitLinks } from "../lib/format";
+import { buildStream, firstLink, formatTime, splitCode, splitLinks } from "../lib/format";
+import { Attachment, CodeBlock } from "./Attachment";
+import { LinkCard } from "./LinkCard";
 import type { Message } from "../types";
 
 interface Props {
@@ -14,7 +16,7 @@ interface Props {
   onLoadOlder: () => void;
 }
 
-export const Body = memo(function Body({ text }: { text: string }) {
+function Links({ text }: { text: string }) {
   return (
     <>
       {splitLinks(text).map((part, i) =>
@@ -28,11 +30,30 @@ export const Body = memo(function Body({ text }: { text: string }) {
       )}
     </>
   );
+}
+
+export const Body = memo(function Body({ text }: { text: string }) {
+  return (
+    <>
+      {splitCode(text).map((seg, i) =>
+        seg.kind === "block" ? (
+          <CodeBlock key={i} code={seg.code} lang={seg.lang} />
+        ) : seg.kind === "inline" ? (
+          <code key={i} className="inline-code">
+            {seg.code}
+          </code>
+        ) : (
+          <Links key={i} text={seg.text} />
+        ),
+      )}
+    </>
+  );
 });
 
 export function MessageRow({ message, head }: { message: Message; head: boolean }) {
   const classes = ["row", head && "head", message.system && "system", message.mine && "self"].filter(Boolean).join(" ");
   const written = new Date(message.ts).toLocaleString();
+  const link = message.system ? null : firstLink(message.text.replace(/```[\s\S]*?```/g, ""));
   return (
     <div className={classes}>
       <time dateTime={new Date(message.ts).toISOString()} title={written}>
@@ -45,14 +66,21 @@ export function MessageRow({ message, head }: { message: Message; head: boolean 
       )}
       {/* Every row carries the name; the message style decides when it shows. */}
       <span className="author">{message.system ? "*" : message.author.name}</span>
-      <span className="text">
+      <div className="text">
         <Body text={message.text} />
         {message.late && (
-          <span className="late" title={`Written ${written}, arrived ${new Date(message.received_at).toLocaleString()}`}>
+          <span
+            className="late"
+            title={`Written ${written}, arrived ${new Date(message.received_at).toLocaleString()}`}
+          >
             arrived later
           </span>
         )}
-      </span>
+        {link && <LinkCard url={link} />}
+        {message.files?.map((file) => (
+          <Attachment key={file.hash} file={file} />
+        ))}
+      </div>
     </div>
   );
 }
@@ -63,6 +91,20 @@ export function MessageList(props: Props) {
   const stick = useRef(true);
   const last = useRef({ channelId, firstId: null as string | null, height: 0, jumped: false });
   const items = useMemo(() => buildStream(messages, awayFrom), [messages, awayFrom]);
+  const content = useRef<HTMLDivElement>(null);
+
+  // Pictures and videos load after the first scroll and push things down. If
+  // you were at the bottom, stay there.
+  useEffect(() => {
+    const inner = content.current;
+    const el = ref.current;
+    if (!inner || !el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -104,23 +146,25 @@ export function MessageList(props: Props) {
         )}
       </div>
 
-      {items.map((item) => {
-        if (item.kind === "day") {
-          return (
-            <div className="day" key={item.key} role="separator">
-              <span>{item.label}</span>
-            </div>
-          );
-        }
-        if (item.kind === "away") {
-          return (
-            <div className="away" key={item.key} role="separator">
-              <span>While you were away</span>
-            </div>
-          );
-        }
-        return <MessageRow key={item.key} message={item.message} head={item.head} />;
-      })}
+      <div ref={content}>
+        {items.map((item) => {
+          if (item.kind === "day") {
+            return (
+              <div className="day" key={item.key} role="separator">
+                <span>{item.label}</span>
+              </div>
+            );
+          }
+          if (item.kind === "away") {
+            return (
+              <div className="away" key={item.key} role="separator">
+                <span>While you were away</span>
+              </div>
+            );
+          }
+          return <MessageRow key={item.key} message={item.message} head={item.head} />;
+        })}
+      </div>
     </div>
   );
 }

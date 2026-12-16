@@ -4,6 +4,9 @@
 //! below. Nothing is loaded from the internet. Links in messages open in your
 //! normal browser.
 
+mod files;
+mod media;
+mod preview;
 mod update;
 
 use std::{
@@ -35,6 +38,7 @@ struct AppState {
     forwarder: Mutex<Option<JoinHandle<()>>>,
     /// The latest update check, so a window opened later still sees it.
     last_check: LastCheck,
+    media: media::MediaServer,
 }
 
 type LastCheck = Arc<Mutex<Option<update::UpdateInfo>>>;
@@ -245,6 +249,33 @@ async fn restore_identity(app: AppHandle, state: State<'_, AppState>, key: Strin
     Ok(slot.status())
 }
 
+/// Opens a web link in the person's normal browser.
+#[tauri::command]
+async fn open_url(app: AppHandle, url: String) -> Res<()> {
+    let parsed = Url::parse(&url).map_err(|_| "That isn't a web address.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only web links can be opened.".into());
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Where the window can play a downloaded video or audio file.
+#[tauri::command]
+async fn media_url(state: State<'_, AppState>, hash: String, mime: String) -> Res<Option<String>> {
+    Ok(node(&state)
+        .await
+        .file_path(&hash)
+        .map(|_| state.media.url(&hash, &mime)))
+}
+
+/// A link's title, description and picture (only when link previews are on).
+#[tauri::command]
+async fn link_preview(url: String) -> Res<Option<preview::LinkPreview>> {
+    Ok(preview::fetch(&url).await)
+}
+
 // --- appearance (local only) ------------------------------------------------------
 
 const APPEARANCE_FILE: &str = "appearance.json";
@@ -364,6 +395,7 @@ pub fn run() {
 
     let app = builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .invoke_handler(tauri::generate_handler![
             status,
@@ -391,12 +423,37 @@ pub fn run() {
             load_appearance,
             save_appearance,
             set_zoom,
+            link_preview,
+            media_url,
+            open_url,
+            files::pick_files,
+            files::send_files,
+            files::send_bytes,
+            files::paste_clipboard,
+            files::download,
+            files::file_path,
+            files::file_head,
+            files::open_file,
+            files::save_file,
+            files::open_files_folder,
+            files::background_path,
+            files::pick_background,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             let dir = data_dir(&handle);
             let node = tauri::async_runtime::block_on(Node::open(&dir, options()))?;
             let forwarder = forward_events(&handle, &node);
+            files::allow_assets(&handle, &dir, &node.files_dir());
+            let lookup_app = handle.clone();
+            let lookup: media::Lookup = Arc::new(move |hash: &str| {
+                let (app, hash) = (lookup_app.clone(), hash.to_string());
+                Box::pin(async move {
+                    let state = app.try_state::<AppState>()?;
+                    crate::node(&state).await.file_path(&hash)
+                })
+            });
+            let media = tauri::async_runtime::block_on(media::MediaServer::start(lookup))?;
             let last_check = LastCheck::default();
             check_in_background(&handle, last_check.clone());
             app.manage(AppState {
@@ -404,6 +461,7 @@ pub fn run() {
                 node: RwLock::new(node),
                 forwarder: Mutex::new(Some(forwarder)),
                 last_check,
+                media,
             });
 
             let nav = handle.clone();
@@ -413,8 +471,6 @@ pub fn run() {
                 .inner_size(1280.0, 820.0)
                 .min_inner_size(760.0, 520.0)
                 .background_color(Color(7, 10, 14, 255))
-                // Let the page handle drag and drop itself (reordering channels).
-                .disable_drag_drop_handler()
                 .on_navigation(move |url| {
                     if is_app_page(url) {
                         return true;

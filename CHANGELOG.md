@@ -5,6 +5,29 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Send files: pictures, videos, audio, code and documents, with small previews. Use the + button, drag them onto the chat, or paste with Ctrl+V (screenshots, copied pictures, and files copied in your file manager).
+- An audio player with play, seek and volume.
+- No size limit. Big files are shared straight from where they are, download when you click, and pick up where they stopped if the connection drops. Any friend who has a file can pass it on.
+- Small files (up to 10 MB) download by themselves so previews show right away.
+- Code files and ```code blocks``` get syntax colors.
+- A picture viewer that fills the window: scroll to zoom toward the mouse, drag to move around, double-click to switch between fitting and actual size.
+- Optional link previews (title and picture), off by default. YouTube links show the video's title, channel and thumbnail.
+- Background picture behind the messages: the theme's own art or one of your pictures, with a fade slider.
+- Settings has a button to open the folder where your files are kept.
+
+### Changed
+
+- Links open in your browser with a normal click.
+- Channels are reordered by dragging them with the mouse, which now works alongside dropping files.
+
+### Security
+
+- Files are checked against their fingerprint, so a damaged or swapped file is thrown away.
+- Programs and scripts can only be saved, not opened from WIRED.
+- Files stay on your computer when their channel or group is deleted.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { getBridge, type Bridge } from "./bridge";
-import { ZOOM, applyAppearance, parseAppearance } from "./lib/appearance";
+import { ZOOM, applyAppearance, parseAppearance, setBackgroundImage } from "./lib/appearance";
 import { Connect } from "./components/Connect";
 import { Shell } from "./components/Shell";
 import type { Status } from "./types";
@@ -15,11 +15,27 @@ export default function App() {
       if (b) {
         const look = parseAppearance(await b.loadAppearance().catch(() => null));
         applyAppearance(look);
+        if (look.background === "custom") setBackgroundImage(await b.backgroundUrl().catch(() => null));
         if (look.text !== "normal") b.setZoom(ZOOM[look.text]).catch(() => undefined);
       }
       setBridge(b);
     });
   }, []);
+
+  // Web links open in the normal browser. Clicks are caught here, once, so every
+  // link in the app behaves the same.
+  useEffect(() => {
+    if (!bridge) return;
+    function onClick(event: MouseEvent) {
+      const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!link || event.defaultPrevented || event.button !== 0) return;
+      if (!/^https?:\/\//i.test(link.href) || link.origin === location.origin) return;
+      event.preventDefault();
+      bridge?.openUrl(link.href).catch(() => undefined);
+    }
+    document.addEventListener("click", onClick);
+    return () => document.removeEventListener("click", onClick);
+  }, [bridge]);
 
   const refresh = useCallback(() => {
     bridge?.status().then(setStatus);
