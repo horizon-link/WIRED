@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 
 - Admins. The owner can make members admins and take it back. Admins manage channels; only the owner can delete the group.
