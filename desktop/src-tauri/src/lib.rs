@@ -8,6 +8,7 @@ mod files;
 mod media;
 mod preview;
 mod update;
+mod voice;
 
 use std::{
     collections::BTreeMap,
@@ -39,6 +40,7 @@ struct AppState {
     /// The latest update check, so a window opened later still sees it.
     last_check: LastCheck,
     media: media::MediaServer,
+    voice: voice::Voice,
 }
 
 type LastCheck = Arc<Mutex<Option<update::UpdateInfo>>>;
@@ -120,10 +122,14 @@ async fn channels(state: State<'_, AppState>) -> Res<Vec<ChannelInfo>> {
 }
 
 #[tauri::command]
-async fn create_channel(state: State<'_, AppState>, name: String) -> Res<ChannelInfo> {
+async fn create_channel(
+    state: State<'_, AppState>,
+    name: String,
+    voice: Option<bool>,
+) -> Res<ChannelInfo> {
     node(&state)
         .await
-        .create_channel(&name)
+        .create_channel_of_kind(&name, voice.unwrap_or(false))
         .map_err(|e| e.to_string())
 }
 
@@ -231,6 +237,7 @@ async fn restore_identity(app: AppHandle, state: State<'_, AppState>, key: Strin
             "This computer is already in a group, so its identity can't be replaced.".into(),
         );
     }
+    state.voice.stop();
     slot.shutdown().await;
     let restored = wired_core::restore_identity(&state.dir, &key).map_err(|e| e.to_string());
     let reopened = Node::open(&state.dir, options())
@@ -438,6 +445,15 @@ pub fn run() {
             files::open_files_folder,
             files::background_path,
             files::pick_background,
+            voice::voice_join,
+            voice::voice_leave,
+            voice::voice_set,
+            voice::voice_state,
+            voice::voice_devices,
+            voice::voice_settings,
+            voice::set_voice_settings,
+            voice::voice_set_volume,
+            voice::mic_test,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -457,9 +473,10 @@ pub fn run() {
             let last_check = LastCheck::default();
             check_in_background(&handle, last_check.clone());
             app.manage(AppState {
-                dir,
                 node: RwLock::new(node),
                 forwarder: Mutex::new(Some(forwarder)),
+                voice: voice::Voice::new(&dir),
+                dir,
                 last_check,
                 media,
             });
@@ -492,6 +509,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // Close connections cleanly so friends see us go offline right away.
             let state = app.state::<AppState>();
+            state.voice.stop();
             tauri::async_runtime::block_on(async {
                 let node = node(&state).await;
                 let _ = tokio::time::timeout(Duration::from_secs(2), node.shutdown()).await;

@@ -2,7 +2,7 @@ import type { Channel, Member, Message, MessagePage, NodeEvent, Status } from ".
 
 export const MAX_MESSAGES_PER_CHANNEL = 1000;
 
-export type View = { kind: "channel"; id: string } | { kind: "missed" };
+export type View = { kind: "channel"; id: string } | { kind: "voice"; id: string } | { kind: "missed" };
 
 export interface ChatState {
   status: Status | null;
@@ -25,6 +25,7 @@ export type Action =
   | { type: "unread"; unread: Record<string, number> }
   | { type: "open"; channelId: string }
   | { type: "open-missed" }
+  | { type: "open-voice"; channelId: string }
   | { type: "history"; channelId: string; page: MessagePage; mode: "latest" | "older" }
   | { type: "event"; event: NodeEvent }
   | { type: "system"; channelId: string; text: string; now?: number }
@@ -104,9 +105,10 @@ export function reducer(state: ChatState, action: Action): ChatState {
     case "channels": {
       const ids = new Set(action.channels.map((c) => c.id));
       let view = state.view;
-      if (view?.kind === "channel" && !ids.has(view.id)) view = null;
-      if (!view && action.channels.length > 0) {
-        view = totalUnread(state.unread) > 0 ? { kind: "missed" } : { kind: "channel", id: action.channels[0].id };
+      if (view && view.kind !== "missed" && !ids.has(view.id)) view = null;
+      const firstText = action.channels.find((c) => !c.voice);
+      if (!view && firstText) {
+        view = totalUnread(state.unread) > 0 ? { kind: "missed" } : { kind: "channel", id: firstText.id };
       }
       return { ...state, channels: action.channels, view };
     }
@@ -135,6 +137,12 @@ export function reducer(state: ChatState, action: Action): ChatState {
 
     case "open-missed":
       return { ...state, view: { kind: "missed" } };
+
+    case "open-voice": {
+      const leaving = state.view?.kind === "channel" ? state.view.id : null;
+      const divider = leaving ? { ...state.divider, [leaving]: null } : state.divider;
+      return { ...state, view: { kind: "voice", id: action.channelId }, divider };
+    }
 
     case "history": {
       const existing = state.messages[action.channelId] ?? [];

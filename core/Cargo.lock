@@ -3857,6 +3857,7 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "blake3",
+ "bytes",
  "hex",
  "iroh",
  "mime_guess",

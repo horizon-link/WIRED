@@ -17,6 +17,8 @@ export interface Status {
 export interface Channel {
   id: string;
   name: string;
+  /** A voice channel: you talk in it instead of typing. */
+  voice?: boolean;
 }
 
 export interface Author {
@@ -89,7 +91,77 @@ export type NodeEvent =
   | { type: "file"; hash: string; state: FileState; have: number; size: number; error: string | null }
   | { type: "group" }
   | { type: "channels" }
-  | { type: "members" };
+  | { type: "members" }
+  | { type: "voice" };
+
+export interface VoiceMember {
+  id: string;
+  name: string;
+  /** The voice channel they're in. */
+  channel: string;
+  muted: boolean;
+  deafened: boolean;
+  me: boolean;
+}
+
+export interface VoiceState {
+  /** The voice channel you're in, if any. */
+  channel: string | null;
+  muted: boolean;
+  deafened: boolean;
+  /** Everyone in any voice channel, you included. */
+  members: VoiceMember[];
+}
+
+/** About 10 times a second while the voice engine runs. */
+export interface VoiceLevels {
+  /** Your microphone, in dB (−100 is silence, 0 the loudest). */
+  mic_db: number;
+  talking: boolean;
+  /** The level that counts as talking, in dB (set by you, or automatic). */
+  threshold_db: number;
+  /** The background level measured between words, in dB. */
+  floor_db: number;
+  /** How much of the mic is speech over noise, in dB (when the speech check or Strong is on). */
+  speech_db: number | null;
+  /** Ids of the others talking right now. */
+  speaking: string[];
+  /** Why there's no sound, if something's wrong with the devices. */
+  problem: string | null;
+}
+
+export interface VoiceCleanup {
+  echo: boolean;
+  noise: boolean;
+  /** Noise suppression with DeepFilterNet instead of WebRTC. */
+  strong: boolean;
+  auto_volume: boolean;
+}
+
+export interface VoiceSettings {
+  /** Device names; null means the computer's default. */
+  input: string | null;
+  output: string | null;
+  cleanup: VoiceCleanup;
+  /** Only send when it sounds like a voice. */
+  speech_check: boolean;
+  /** How loud counts as talking, in dB. Null: decided automatically. */
+  sensitivity: number | null;
+  /** Per-person volume (1 = normal, up to 2). */
+  volumes: Record<string, number>;
+}
+
+export interface VoiceSettingsView extends VoiceSettings {
+  /** False when this copy was built without echo cancellation. */
+  echo_available: boolean;
+}
+
+export interface DeviceList {
+  inputs: string[];
+  outputs: string[];
+  default_input: string | null;
+  default_output: string | null;
+}
 
 export interface AppInfo {
   version: string;

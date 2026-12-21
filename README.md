@@ -26,6 +26,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - The owner and admins manage channels. Deleting a channel or the whole group erases it from everyone's computer
 - Connections are encrypted end to end and get through home routers on their own
 - Send files of any size, with previews for pictures, videos and code. Big files resume if the connection drops
+- Voice channels: join, talk, leave. Echo cancellation, and noise suppression with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)
 - Make it yours: six themes including a Windows XP style and your own color, and IRC, column or grouped messages
 
 ![WIRED](docs/chat.png)
@@ -57,12 +58,14 @@ Create a group, then use **Invite someone** and send the invite to a friend. The
 On Arch-based distros (CachyOS, EndeavourOS, Arch):
 
 ```sh
-sudo pacman -S --needed base-devel rustup nodejs npm webkit2gtk-4.1
+sudo pacman -S --needed base-devel rustup nodejs npm webkit2gtk-4.1 alsa-lib clang cmake meson ninja
 rustup default stable
 git clone https://github.com/horizon-link/WIRED.git
 cd WIRED/client && npm install && npm run build && cd ..
 cd desktop/src-tauri && cargo run --release
 ```
+
+`meson` and `ninja` build WebRTC's echo cancellation. Without them, build with `cargo run --release --no-default-features` to get noise suppression only.
 
 To try it alone, start a second copy with its own identity and history:
 

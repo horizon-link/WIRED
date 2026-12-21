@@ -22,6 +22,8 @@ pub struct GroupInfo {
 pub struct ChannelInfo {
     pub id: String,
     pub name: String,
+    /// Talk here instead of typing.
+    pub voice: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -90,14 +92,18 @@ impl GroupState {
                 Body::Profile { name } if member => {
                     state.members.insert(p.author.clone(), name.clone());
                 }
-                Body::Channel { channel, name }
-                    if manager
-                        && !state.deleted_channels.contains(channel)
-                        && !state.channels.iter().any(|c| c.id == *channel) =>
+                Body::Channel {
+                    channel,
+                    name,
+                    voice,
+                } if manager
+                    && !state.deleted_channels.contains(channel)
+                    && !state.channels.iter().any(|c| c.id == *channel) =>
                 {
                     state.channels.push(ChannelInfo {
                         id: channel.clone(),
                         name: name.clone(),
+                        voice: *voice,
                     });
                 }
                 Body::RenameChannel { channel, name } if manager => {
@@ -212,6 +218,7 @@ mod tests {
         Body::Channel {
             channel: id.into(),
             name: name.into(),
+            voice: false,
         }
     }
 

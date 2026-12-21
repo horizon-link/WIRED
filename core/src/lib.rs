@@ -11,7 +11,7 @@ pub mod store;
 
 pub use files::FileRef;
 pub use node::{
-    Author, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options, Status, now_ms,
-    restore_identity,
+    Author, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options, Status,
+    VoiceMember, VoicePacket, VoicePresence, VoiceState, now_ms, restore_identity,
 };
 pub use state::{ChannelInfo, GroupInfo};

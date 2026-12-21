@@ -1,6 +1,7 @@
 import type {
   AppInfo,
   Channel,
+  DeviceList,
   GroupInfo,
   LinkPreview,
   Member,
@@ -9,6 +10,10 @@ import type {
   NodeEvent,
   Status,
   UpdateInfo,
+  VoiceLevels,
+  VoiceSettings,
+  VoiceSettingsView,
+  VoiceState,
 } from "./types";
 
 /** Everything the UI can ask of the peer-to-peer node running in the desktop app. */
@@ -18,7 +23,7 @@ export interface Bridge {
   join(invite: string, name: string): Promise<string>;
   createInvite(hours: number): Promise<string>;
   channels(): Promise<Channel[]>;
-  createChannel(name: string): Promise<Channel>;
+  createChannel(name: string, voice?: boolean): Promise<Channel>;
   renameChannel(channel: string, name: string): Promise<void>;
   /** Erases the channel and its messages for everyone. */
   deleteChannel(channel: string): Promise<void>;
@@ -75,6 +80,20 @@ export interface Bridge {
   onFileDrop: ((handler: (event: FileDrop) => void) => Promise<() => void>) | null;
   /** Fires when a startup check finds a newer version. */
   onUpdate(handler: (info: UpdateInfo) => void): Promise<() => void>;
+  // --- voice
+  voiceJoin(channel: string): Promise<VoiceState>;
+  voiceLeave(): Promise<VoiceState>;
+  /** Deafened also mutes you. */
+  voiceSet(muted: boolean, deafened: boolean): Promise<VoiceState>;
+  voiceState(): Promise<VoiceState>;
+  voiceDevices(): Promise<DeviceList>;
+  voiceSettings(): Promise<VoiceSettingsView>;
+  setVoiceSettings(settings: VoiceSettings): Promise<void>;
+  /** 1 is normal, 0 silent, 2 twice as loud. */
+  voiceSetVolume(member: string, volume: number): Promise<void>;
+  /** Settings → Voice: listen to the mic (and play it back with `hear`). */
+  micTest(on: boolean, hear: boolean): Promise<void>;
+  onVoiceLevels(handler: (levels: VoiceLevels) => void): Promise<() => void>;
 }
 
 export type FileDrop = { type: "over" } | { type: "leave" } | { type: "drop"; paths: string[] };
@@ -93,7 +112,7 @@ async function tauriBridge(): Promise<Bridge> {
     join: (invite, name) => invoke("join", { invite, name }),
     createInvite: (hours) => invoke("create_invite", { hours }),
     channels: () => invoke("channels"),
-    createChannel: (name) => invoke("create_channel", { name }),
+    createChannel: (name, voice) => invoke("create_channel", { name, voice: voice ?? false }),
     renameChannel: (channel, name) => invoke("rename_channel", { channel, name }),
     deleteChannel: (channel) => invoke("delete_channel", { channel }),
     orderChannels: (channels) => invoke("order_channels", { channels }),
@@ -147,6 +166,16 @@ async function tauriBridge(): Promise<Bridge> {
       });
     },
     onUpdate: (handler) => listen<UpdateInfo>("wired-update", (e) => handler(e.payload)),
+    voiceJoin: (channel) => invoke("voice_join", { channel }),
+    voiceLeave: () => invoke("voice_leave"),
+    voiceSet: (muted, deafened) => invoke("voice_set", { muted, deafened }),
+    voiceState: () => invoke("voice_state"),
+    voiceDevices: () => invoke("voice_devices"),
+    voiceSettings: () => invoke("voice_settings"),
+    setVoiceSettings: (settings) => invoke("set_voice_settings", { settings }),
+    voiceSetVolume: (member, volume) => invoke("voice_set_volume", { member, volume }),
+    micTest: (on, hear) => invoke("mic_test", { on, hear }),
+    onVoiceLevels: (handler) => listen<VoiceLevels>("wired-voice-levels", (e) => handler(e.payload)),
   };
 }
 

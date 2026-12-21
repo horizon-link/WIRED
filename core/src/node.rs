@@ -56,6 +56,9 @@ const LATE_AFTER_MS: i64 = 60_000;
 const TICKET_PREFIX: &str = "wired1";
 /// The channel every new group starts with.
 const FIRST_CHANNEL: &str = "chat";
+const FIRST_VOICE_CHANNEL: &str = "voice";
+/// Bigger than any Opus packet we send; anything larger is ignored.
+const MAX_AUDIO_PACKET: usize = 1200;
 /// Kept after a group is deleted, so members who were offline learn about it.
 const TOMBSTONE: &str = "tombstone:";
 
@@ -183,6 +186,8 @@ pub enum NodeEvent {
     Group,
     Channels,
     Members,
+    /// Someone joined or left a voice channel, or muted.
+    Voice,
 }
 
 // --- wire format --------------------------------------------------------------------
@@ -196,6 +201,9 @@ enum Frame {
         token: Option<String>,
         have: BTreeMap<String, u64>,
         addrs: Vec<EndpointAddr>,
+        /// What this app can do beyond the basics. Older apps send none.
+        #[serde(default)]
+        caps: Vec<String>,
     },
     Events {
         events: Vec<SignedEvent>,
@@ -203,6 +211,51 @@ enum Frame {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         erased: Vec<ErasedSlot>,
     },
+    /// Which voice channel someone is in, and whether they're muted. Only sent
+    /// to apps that said they understand voice.
+    Voice(VoicePresence),
+    /// Anything a newer app sends that this one doesn't know. Ignored.
+    #[serde(other)]
+    Unknown,
+}
+
+/// The capability that means "understands voice frames and audio datagrams".
+const CAP_VOICE: &str = "voice1";
+
+/// Where someone is in voice. `channel: None` means not in a voice channel.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct VoicePresence {
+    pub channel: Option<String>,
+    pub muted: bool,
+    pub deafened: bool,
+}
+
+/// Audio from someone in your voice channel: one encoded packet.
+#[derive(Debug, Clone)]
+pub struct VoicePacket {
+    pub from: String,
+    pub data: bytes::Bytes,
+}
+
+/// Someone in a voice channel, for the UI.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct VoiceMember {
+    pub id: String,
+    pub name: String,
+    pub channel: String,
+    pub muted: bool,
+    pub deafened: bool,
+    pub me: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct VoiceState {
+    /// Your voice channel, if you're in one.
+    pub channel: Option<String>,
+    pub muted: bool,
+    pub deafened: bool,
+    /// Everyone in any voice channel (you included), as far as you can see.
+    pub members: Vec<VoiceMember>,
 }
 
 async fn write_frame(send: &mut SendStream, frame: &Frame) -> anyhow::Result<()> {
@@ -318,6 +371,10 @@ struct Peer {
     tx: mpsc::Sender<Frame>,
     /// What we believe this peer has, per author.
     have: BTreeMap<String, u64>,
+    /// Understands voice.
+    voice_capable: bool,
+    /// Their voice channel, as they last told us.
+    voice: VoicePresence,
 }
 
 pub struct Inner {
@@ -340,6 +397,10 @@ pub struct Inner {
     wanted: Mutex<HashSet<String>>,
     /// Ourselves, for starting background work from `&self` methods.
     this: Weak<Inner>,
+    /// Our own voice channel and mute state. Not saved: you leave on restart.
+    voice: Mutex<VoicePresence>,
+    /// Where incoming audio goes (the app's audio engine).
+    voice_in: Mutex<Option<mpsc::Sender<VoicePacket>>>,
 }
 
 /// What we know about a file from the message that brought it.
@@ -423,6 +484,8 @@ impl Node {
             events,
             tasks: Mutex::new(Vec::new()),
             files,
+            voice: Mutex::new(VoicePresence::default()),
+            voice_in: Mutex::new(None),
             downloading: Mutex::new(HashMap::new()),
             wanted: Mutex::new(HashSet::new()),
         });
@@ -510,6 +573,12 @@ impl Node {
         inner.write(Body::Channel {
             channel: random_hex(8),
             name: FIRST_CHANNEL.into(),
+            voice: false,
+        })?;
+        inner.write(Body::Channel {
+            channel: random_hex(8),
+            name: FIRST_VOICE_CHANNEL.into(),
+            voice: true,
         })?;
         inner
             .state
@@ -614,14 +683,24 @@ impl Node {
     }
 
     pub fn create_channel(&self, name: &str) -> anyhow::Result<ChannelInfo> {
+        self.create_channel_of_kind(name, false)
+    }
+
+    /// A text channel, or with `voice`, a voice channel.
+    pub fn create_channel_of_kind(&self, name: &str, voice: bool) -> anyhow::Result<ChannelInfo> {
         self.0.require_manager()?;
         let name = self.channel_name(name, None)?;
         let channel = random_hex(8);
         self.0.write(Body::Channel {
             channel: channel.clone(),
             name: name.clone(),
+            voice,
         })?;
-        Ok(ChannelInfo { id: channel, name })
+        Ok(ChannelInfo {
+            id: channel,
+            name,
+            voice,
+        })
     }
 
     pub fn rename_channel(&self, channel: &str, name: &str) -> anyhow::Result<()> {
@@ -639,8 +718,11 @@ impl Node {
     pub fn delete_channel(&self, channel: &str) -> anyhow::Result<()> {
         self.0.require_manager()?;
         self.require_channel(channel)?;
-        if self.channels().len() <= 1 {
-            bail!("A group needs at least one channel.");
+        let channels = self.channels();
+        let text = |c: &&ChannelInfo| !c.voice;
+        let deleting_text = channels.iter().any(|c| c.id == channel && !c.voice);
+        if deleting_text && channels.iter().filter(text).count() <= 1 {
+            bail!("A group needs at least one text channel.");
         }
         self.0.write(Body::DeleteChannel {
             channel: channel.into(),
@@ -827,6 +909,106 @@ impl Node {
             .ok_or_else(|| anyhow!("You're not a member of this group yet."))
     }
 
+    // --- voice ----------------------------------------------------------------------
+
+    /// Joins a voice channel (leaving any other one).
+    pub fn voice_join(&self, channel: &str) -> anyhow::Result<()> {
+        if !self.channels().iter().any(|c| c.id == channel && c.voice) {
+            bail!("That isn't a voice channel.");
+        }
+        self.0.voice.lock().unwrap().channel = Some(channel.to_string());
+        self.0.announce_voice();
+        Ok(())
+    }
+
+    pub fn voice_leave(&self) {
+        *self.0.voice.lock().unwrap() = VoicePresence::default();
+        self.0.announce_voice();
+    }
+
+    /// Muted: you send nothing. Deafened: you hear nothing (and are muted too).
+    pub fn voice_set(&self, muted: bool, deafened: bool) {
+        {
+            let mut me = self.0.voice.lock().unwrap();
+            me.muted = muted || deafened;
+            me.deafened = deafened;
+        }
+        self.0.announce_voice();
+    }
+
+    pub fn voice_state(&self) -> VoiceState {
+        let inner = &self.0;
+        let mine = inner.voice.lock().unwrap().clone();
+        let (names, voice_channels): (_, std::collections::HashSet<String>) = {
+            let state = inner.state.lock().unwrap();
+            let voice = state
+                .channels
+                .iter()
+                .filter(|c| c.voice)
+                .map(|c| c.id.clone());
+            (state.members.clone(), voice.collect())
+        };
+        let name = |id: &str| {
+            names
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| id.chars().take(8).collect())
+        };
+        let mut members = Vec::new();
+        if let Some(channel) = &mine.channel {
+            members.push(VoiceMember {
+                id: inner.me.clone(),
+                name: name(&inner.me),
+                channel: channel.clone(),
+                muted: mine.muted,
+                deafened: mine.deafened,
+                me: true,
+            });
+        }
+        for (id, peer) in inner.peers.lock().unwrap().iter() {
+            if let Some(channel) = &peer.voice.channel
+                && voice_channels.contains(channel)
+            {
+                members.push(VoiceMember {
+                    id: id.clone(),
+                    name: name(id),
+                    channel: channel.clone(),
+                    muted: peer.voice.muted,
+                    deafened: peer.voice.deafened,
+                    me: false,
+                });
+            }
+        }
+        members.sort_by(|a, b| a.name.cmp(&b.name));
+        VoiceState {
+            channel: mine.channel,
+            muted: mine.muted,
+            deafened: mine.deafened,
+            members,
+        }
+    }
+
+    /// Where incoming audio goes from now on. Each call replaces the last.
+    pub fn voice_packets(&self) -> mpsc::Receiver<VoicePacket> {
+        let (tx, rx) = mpsc::channel(256);
+        *self.0.voice_in.lock().unwrap() = Some(tx);
+        rx
+    }
+
+    /// Sends one encoded audio packet to everyone in your voice channel.
+    pub fn send_voice(&self, data: bytes::Bytes) {
+        let inner = &self.0;
+        let mine = inner.voice.lock().unwrap().clone();
+        if mine.channel.is_none() || mine.muted || data.len() > MAX_AUDIO_PACKET {
+            return;
+        }
+        for peer in inner.peers.lock().unwrap().values() {
+            if peer.voice_capable && peer.voice.channel == mine.channel {
+                let _ = peer.conn.send_datagram(data.clone());
+            }
+        }
+    }
+
     /// Starts downloading a file someone sent. Watch for [`NodeEvent::File`].
     pub fn download(&self, hash: &str) -> anyhow::Result<()> {
         let inner = &self.0;
@@ -958,6 +1140,64 @@ impl Node {
 }
 
 impl Inner {
+    // --- voice ----------------------------------------------------------------------
+
+    /// A peer told us where they are in voice.
+    fn peer_voice(&self, peer: &str, conn_id: u64, presence: VoicePresence) {
+        // Kept even if we don't know the channel yet: someone who just joined
+        // hears where everyone is before the channel list has synced.
+        // voice_state only shows real voice channels.
+        if let Some(p) = self.peers.lock().unwrap().get_mut(peer)
+            && p.conn_id == conn_id
+        {
+            p.voice = presence;
+        }
+        self.emit(NodeEvent::Voice);
+    }
+
+    /// Tells every voice-capable peer where we are now.
+    fn announce_voice(&self) {
+        let mine = self.voice.lock().unwrap().clone();
+        for peer in self.peers.lock().unwrap().values() {
+            if peer.voice_capable {
+                let _ = peer.tx.try_send(Frame::Voice(mine.clone()));
+            }
+        }
+        self.emit(NodeEvent::Voice);
+    }
+
+    /// Audio datagrams from one peer, passed to the audio engine while we're
+    /// in the same voice channel (and not deafened).
+    async fn read_audio(self: Arc<Self>, conn: Connection, remote: String) {
+        while let Ok(data) = conn.read_datagram().await {
+            if data.len() > MAX_AUDIO_PACKET {
+                continue;
+            }
+            let wanted = {
+                let mine = self.voice.lock().unwrap();
+                mine.channel.is_some()
+                    && !mine.deafened
+                    && self
+                        .peers
+                        .lock()
+                        .unwrap()
+                        .get(&remote)
+                        .is_some_and(|p| p.voice.channel == mine.channel)
+            };
+            if !wanted {
+                continue;
+            }
+            let sender = self.voice_in.lock().unwrap().clone();
+            if let Some(tx) = sender {
+                // If the engine falls behind, drop audio rather than queue it.
+                let _ = tx.try_send(VoicePacket {
+                    from: remote.clone(),
+                    data,
+                });
+            }
+        }
+    }
+
     // --- files ----------------------------------------------------------------------
 
     fn remember_file(&self, file: &FileRef, author: &str) {
@@ -1253,6 +1493,17 @@ impl Inner {
         if state.is_member(&self.me) {
             let _ = self.store.delete("pending_join");
         }
+        // Leave a voice channel that was deleted.
+        {
+            let mut voice = self.voice.lock().unwrap();
+            if voice
+                .channel
+                .as_ref()
+                .is_some_and(|c| !state.channels.iter().any(|ch| ch.id == *c))
+            {
+                *voice = VoicePresence::default();
+            }
+        }
         for channel in &state.deleted_channels {
             if matches!(self.store.erase_channel(channel), Ok(n) if n > 0) {
                 let _ = self.store.delete(&format!("read:{channel}"));
@@ -1499,6 +1750,7 @@ impl Inner {
         }
         let _ = self.store.set("deleted_group", &name.unwrap_or_default());
         *self.state.lock().unwrap() = GroupState::default();
+        *self.voice.lock().unwrap() = VoicePresence::default();
 
         // Give queued frames a moment to go out, then hang up.
         let peers: Vec<Connection> = self
@@ -1621,6 +1873,7 @@ impl Inner {
             token,
             have: self.store.version_vector()?,
             addrs: self.known_addrs(),
+            caps: vec![CAP_VOICE.to_string()],
         };
         let theirs = match first {
             Some(frame) => frame,
@@ -1648,10 +1901,12 @@ impl Inner {
             token: their_token,
             have,
             addrs,
+            caps,
         } = theirs
         else {
             bail!("expected hello");
         };
+        let voice_capable = caps.iter().any(|c| c == CAP_VOICE);
 
         // Who may connect: members, someone holding a valid invite, or (while
         // we're joining) the person who invited us.
@@ -1706,12 +1961,25 @@ impl Inner {
                     conn_id,
                     i_dialed,
                     conn: conn.clone(),
-                    tx,
+                    tx: tx.clone(),
                     have,
+                    voice_capable,
+                    voice: VoicePresence::default(),
                 },
             );
         }
         self.emit(NodeEvent::Members);
+        if voice_capable {
+            // Tell them where we are in voice, and listen for their audio.
+            let mine = self.voice.lock().unwrap().clone();
+            if mine.channel.is_some() {
+                let _ = tx.try_send(Frame::Voice(mine));
+            }
+            if let Some(this) = self.this.upgrade() {
+                let (conn, remote) = (conn.clone(), remote.clone());
+                tokio::spawn(async move { this.read_audio(conn, remote).await });
+            }
+        }
 
         let writer = tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
@@ -1736,7 +2004,8 @@ impl Inner {
                         self.ingest_erased(slot, &remote);
                     }
                 }
-                Ok(Frame::Hello { .. }) => {}
+                Ok(Frame::Voice(presence)) => self.peer_voice(&remote, conn_id, presence),
+                Ok(Frame::Hello { .. } | Frame::Unknown) => {}
                 Err(e) => break Err(e),
             }
         };
@@ -1753,6 +2022,7 @@ impl Inner {
         };
         if removed {
             self.emit(NodeEvent::Members);
+            self.emit(NodeEvent::Voice);
         }
         conn.close(0u32.into(), b"bye");
         result

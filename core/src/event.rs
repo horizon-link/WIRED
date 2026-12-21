@@ -46,6 +46,9 @@ pub enum Body {
     Channel {
         channel: String,
         name: String,
+        /// A voice channel. Older apps show it as a text channel.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        voice: bool,
     },
     Message {
         channel: String,

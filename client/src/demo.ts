@@ -3,7 +3,17 @@
 // `?demo=away` starts inside a group with messages that arrived while you were offline.
 
 import type { Bridge } from "./bridge";
-import type { Channel, FileView, Member, Message, NodeEvent, Status } from "./types";
+import type {
+  Channel,
+  FileView,
+  Member,
+  Message,
+  NodeEvent,
+  Status,
+  VoiceLevels,
+  VoiceSettings,
+  VoiceState,
+} from "./types";
 
 /** A made-up picture, drawn here so the demo needs no image files. */
 function demoPicture(): string {
@@ -53,6 +63,65 @@ export function demoBridge(preset: string | null): Bridge {
   const files = new Map<string, { url: string | null; text?: string; view: FileView }>();
   let background: string | null = null;
   let fileSeq = 0;
+  // Voice: who's where, and pretend levels so the speaking glow can be seen.
+  let voice: VoiceState = { channel: null, muted: false, deafened: false, members: [] };
+  let voiceSettings: VoiceSettings = {
+    input: null,
+    output: null,
+    cleanup: { echo: true, noise: true, strong: false, auto_volume: true },
+    speech_check: true,
+    sensitivity: null,
+    volumes: {},
+  };
+  const levelListeners = new Set<(l: VoiceLevels) => void>();
+  let levelTimer: ReturnType<typeof setInterval> | null = null;
+  function runLevels(on: boolean) {
+    if (levelTimer) clearInterval(levelTimer);
+    levelTimer = null;
+    if (!on) {
+      levelListeners.forEach((l) =>
+        l({
+          mic_db: -100,
+          talking: false,
+          threshold_db: -46,
+          floor_db: -58,
+          speech_db: null,
+          speaking: [],
+          problem: null,
+        }),
+      );
+      return;
+    }
+    let t = 0;
+    levelTimer = setInterval(() => {
+      t += 1;
+      const mic = voice.muted ? -100 : -60 + 30 * Math.max(0, Math.sin(t / 4)) + Math.random() * 6;
+      const others = voice.members.filter((m) => !m.me && m.channel === voice.channel && !m.muted);
+      const speaking = others.filter((_, i) => Math.sin(t / 7 + i * 2) > 0.3).map((m) => m.id);
+      const threshold = voiceSettings.sensitivity ?? -46;
+      levelListeners.forEach((l) =>
+        l({
+          mic_db: mic,
+          talking: mic > threshold,
+          threshold_db: threshold,
+          floor_db: -58,
+          speech_db: mic > threshold ? 12 + Math.random() * 6 : -15,
+          speaking,
+          problem: null,
+        }),
+      );
+    }, 100);
+  }
+  function setMe(channel: string | null) {
+    const others = voice.members.filter((m) => !m.me);
+    voice = {
+      ...voice,
+      channel,
+      members: channel
+        ? [{ id: me.id, name: me.name, channel, muted: voice.muted, deafened: voice.deafened, me: true }, ...others]
+        : others,
+    };
+  }
 
   function addFile(
     name: string,
@@ -112,19 +181,28 @@ export function demoBridge(preset: string | null): Bridge {
       joining: false,
       deleted_group: null,
     };
-    channels = [{ id: "chat", name: "chat" }];
+    channels = [
+      { id: "chat", name: "chat" },
+      { id: "voice", name: "voice", voice: true },
+    ];
     members = [{ id: me.id, name: myName, online: true, me: true, creator: true, admin: false }];
   }
 
   if (preset === "away") {
     makeGroup("friends", "nova");
-    channels.push({ id: "music", name: "music" }, { id: "builds", name: "builds" });
+    channels.splice(1, 0, { id: "music", name: "music" }, { id: "builds", name: "builds" });
+    channels.push({ id: "late-night", name: "late-night", voice: true });
     const kei = { id: "kei", name: "kei" };
     const mika = { id: "mika", name: "mika" };
     members.push(
       { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true },
       { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false },
+      { id: "rei", name: "rei", online: true, me: false, creator: false, admin: false },
     );
+    voice.members = [
+      { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false },
+      { id: "rei", name: "rei", channel: "voice", muted: true, deafened: false, me: false },
+    ];
     messages.push(msg("chat", me, "going offline for a bit, back tonight", 600), msg("chat", kei, "ok, see you", 598));
     for (const c of channels) read[c.id] = seq;
     messages.push(
@@ -168,8 +246,8 @@ export function demoBridge(preset: string | null): Bridge {
     },
     createInvite: async () => "wired1eyJkZW1vIjoidGhpcyBpbnZpdGUgaXMgb25seSBmb3IgdGhlIGRlbW8ifQ",
     channels: async () => channels,
-    createChannel: async (name) => {
-      const channel = { id: name, name };
+    createChannel: async (name, isVoice) => {
+      const channel = { id: name, name, voice: !!isVoice };
       channels = [...channels, channel];
       emit({ type: "channels" });
       return channel;
@@ -179,7 +257,9 @@ export function demoBridge(preset: string | null): Bridge {
       emit({ type: "channels" });
     },
     deleteChannel: async (id) => {
-      if (channels.length <= 1) throw "A group needs at least one channel.";
+      const target = channels.find((c) => c.id === id);
+      if (!target?.voice && channels.filter((c) => !c.voice).length <= 1)
+        throw "A group needs at least one text channel.";
       channels = channels.filter((c) => c.id !== id);
       emit({ type: "channels" });
     },
@@ -309,6 +389,47 @@ export function demoBridge(preset: string | null): Bridge {
     pickBackground: async () => {
       background = demoPicture();
       return background;
+    },
+    voiceJoin: async (channel) => {
+      setMe(channel);
+      runLevels(true);
+      emit({ type: "voice" });
+      return voice;
+    },
+    voiceLeave: async () => {
+      setMe(null);
+      runLevels(false);
+      emit({ type: "voice" });
+      return voice;
+    },
+    voiceSet: async (muted, deafened) => {
+      voice = { ...voice, muted: muted || deafened, deafened };
+      setMe(voice.channel);
+      emit({ type: "voice" });
+      return voice;
+    },
+    voiceState: async () => voice,
+    voiceDevices: async () => ({
+      inputs: ["Built-in Microphone", "USB Headset"],
+      outputs: ["Speakers", "USB Headset"],
+      default_input: "Built-in Microphone",
+      default_output: "Speakers",
+    }),
+    voiceSettings: async () => ({ ...voiceSettings, echo_available: true }),
+    setVoiceSettings: async (settings) => {
+      voiceSettings = settings;
+    },
+    voiceSetVolume: async (member, volume) => {
+      voiceSettings = { ...voiceSettings, volumes: { ...voiceSettings.volumes, [member]: volume } };
+    },
+    micTest: async (on) => {
+      if (!voice.channel) runLevels(on);
+    },
+    onVoiceLevels: async (handler) => {
+      // Each subscription gets its own entry, even for the same handler.
+      const own = (l: VoiceLevels) => handler(l);
+      levelListeners.add(own);
+      return () => levelListeners.delete(own);
     },
   };
 }

@@ -5,6 +5,20 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Voice channels. Click one to join and talk; leave whenever you like. New groups start with one, and the owner and admins can make more (New channel, Voice).
+- A call screen with everyone in the channel. Whoever is talking lights up, and you can set each person's volume.
+- Mute, deafen and leave, on the call screen and in a bar at the bottom of the channel list while you're connected.
+- Settings, Voice: choose your microphone and speakers, check your microphone with a level meter (and hear yourself), and set how loud counts as talking, or leave it automatic.
+- Echo cancellation, noise suppression and automatic volume (WebRTC), each with its own switch. Anything switched off uses no processing at all.
+- Strong noise suppression (DeepFilterNet), which also removes sudden and changing noise, even while you talk.
+- Voice activation can ignore sounds that aren't speech.
+
+### Security
+
+- Voice only goes to members in the same voice channel, over the same encrypted connections as messages. Nothing is recorded.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

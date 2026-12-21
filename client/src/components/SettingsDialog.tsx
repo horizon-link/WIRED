@@ -6,6 +6,7 @@ import type { UpdateInfo } from "../types";
 import { AppearancePanel } from "./AppearancePanel";
 import { Dialog } from "./Dialog";
 import { UpdateRow } from "./UpdateRow";
+import { VoicePanel } from "./VoicePanel";
 
 interface Props {
   bridge: Bridge;
@@ -13,16 +14,18 @@ interface Props {
   known: UpdateInfo | null;
   /** The group's name, when you own it (so you can delete it). */
   ownedGroup: string | null;
+  /** In a voice channel right now. */
+  inCall: boolean;
   onBackup: () => void;
   onClose: () => void;
 }
 
-export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }: Props) {
+export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, onClose }: Props) {
   const [version, setVersion] = useState<string | null>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(known);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"general" | "appearance">("general");
+  const [tab, setTab] = useState<"general" | "appearance" | "voice">("general");
 
   useEffect(() => {
     let live = true;
@@ -68,10 +71,15 @@ export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }:
         >
           Appearance
         </button>
+        <button role="tab" type="button" className="tab" aria-selected={tab === "voice"} onClick={() => setTab("voice")}>
+          Voice
+        </button>
       </div>
 
       {tab === "appearance" ? (
         <AppearancePanel bridge={bridge} />
+      ) : tab === "voice" ? (
+        <VoicePanel bridge={bridge} inCall={inCall} />
       ) : (
         <>
           <section className="settings-section" aria-labelledby="settings-version">
@@ -85,7 +93,6 @@ export function SettingsDialog({ bridge, known, ownedGroup, onBackup, onClose }:
 
           <section className="settings-section" aria-labelledby="settings-files">
             <h3 id="settings-files">Files</h3>
-            <p className="field-hint">Files you get are kept here, even if their channel is deleted.</p>
             <div className="settings-actions">
               <button type="button" className="ghost" onClick={() => bridge.openFilesFolder().catch(() => undefined)}>
                 Open files folder

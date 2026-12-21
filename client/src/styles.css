@@ -948,9 +948,6 @@ textarea.invite-code {
   white-space: nowrap;
 }
 
-.present-hint {
-  margin-top: 14px;
-}
 
 .banner.calm {
   background: color-mix(in srgb, var(--signal) 5%, transparent);

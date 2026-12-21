@@ -99,3 +99,23 @@ describe("reducer", () => {
     expect(state.view).toEqual({ kind: "channel", id: "general" });
   });
 });
+
+describe("voice channels", () => {
+  const withVoice = [{ id: "lounge", name: "lounge", voice: true }, ...channels];
+
+  it("starts on a text channel even if a voice channel comes first", () => {
+    const state = reducer(reducer(initialState(), { type: "unread", unread: {} }), {
+      type: "channels",
+      channels: withVoice,
+    });
+    expect(state.view).toEqual({ kind: "channel", id: "general" });
+  });
+
+  it("leaves the call screen when its channel is deleted", () => {
+    let state = reducer(withChannels(), { type: "channels", channels: withVoice });
+    state = reducer(state, { type: "open-voice", channelId: "lounge" });
+    expect(state.view).toEqual({ kind: "voice", id: "lounge" });
+    state = reducer(state, { type: "channels", channels });
+    expect(state.view).toEqual({ kind: "channel", id: "general" });
+  });
+});

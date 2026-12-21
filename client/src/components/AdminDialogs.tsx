@@ -22,6 +22,7 @@ export function NewChannelDialog({
   onClose: () => void;
 }) {
   const [name, setName] = useState("");
+  const [voice, setVoice] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -30,7 +31,7 @@ export function NewChannelDialog({
     setBusy(true);
     setError(null);
     try {
-      onCreated(await bridge.createChannel(name));
+      onCreated(await bridge.createChannel(name, voice));
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
@@ -40,6 +41,14 @@ export function NewChannelDialog({
   return (
     <Dialog title="New channel" onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
+        <div className="segmented" role="radiogroup" aria-label="Kind of channel">
+          <button type="button" role="radio" aria-checked={!voice} onClick={() => setVoice(false)}>
+            Text
+          </button>
+          <button type="button" role="radio" aria-checked={voice} onClick={() => setVoice(true)}>
+            Voice
+          </button>
+        </div>
         <label>
           Name
           <input
@@ -221,7 +230,7 @@ export function EditChannelDialog({
   }
 
   return (
-    <Dialog title={`#${channel.name}`} onClose={onClose}>
+    <Dialog title={channel.voice ? channel.name : `#${channel.name}`} onClose={onClose}>
       <form
         className="dialog-form"
         onSubmit={(e) => {
@@ -241,7 +250,9 @@ export function EditChannelDialog({
         </label>
         {confirm && (
           <p className="warning">
-            This erases #{channel.name} and all its messages, on everyone's computer. It can't be undone.
+            {channel.voice
+              ? `This removes ${channel.name} for everyone, and anyone talking in it is disconnected.`
+              : `This erases #${channel.name} and all its messages, on everyone's computer. It can't be undone.`}
           </p>
         )}
         <p className="form-error" role="alert">

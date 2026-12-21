@@ -37,6 +37,12 @@ with the others. This page says plainly what that protects and what it doesn't.
 - **Videos play from a private local server.** It listens only on 127.0.0.1,
   under a random path made fresh each time WIRED starts, and serves only files
   WIRED already has.
+- **Voice goes only to the people in the channel.** Audio travels over the
+  same encrypted connections as messages, only to members who are in the same
+  voice channel, and is never recorded or stored. Your microphone is only on
+  while you're in a voice channel or checking it in Settings. Muting stops
+  sending at once. All voice processing, including noise suppression, runs
+  on your computer.
 - **Link previews are off by default.** Turning them on lets the sites you get
   links to see your IP address. WIRED never fetches addresses on your own
   computer or home network for a preview.

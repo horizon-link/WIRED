@@ -395,9 +395,6 @@
   color: #000;
 }
 
-[data-theme="xp"] .present-hint {
-  color: #fff !important;
-}
 
 [data-theme="xp"] .member-action {
   background: #d6dff7;

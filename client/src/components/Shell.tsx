@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { HELP_LINES, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
-import type { Member, Message, Status, UpdateInfo } from "../types";
+import type { Channel, Member, Message, Status, UpdateInfo, VoiceLevels, VoiceState } from "../types";
+import { avatarHue, initials } from "../lib/appearance";
 import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
 import { BridgeContext, useAppearance } from "../lib/context";
 import { Composer } from "./Composer";
@@ -10,6 +11,10 @@ import { Wires } from "./Wires";
 import { MessageList } from "./MessageList";
 import { Missed } from "./Missed";
 import { SettingsDialog } from "./SettingsDialog";
+import { HeadphonesIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
+import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
+
+const NO_VOICE: VoiceState = { channel: null, muted: false, deafened: false, members: [] };
 
 interface Props {
   bridge: Bridge;
@@ -28,7 +33,9 @@ export function Shell({ bridge, status }: Props) {
   const [drag, setDrag] = useState<{ id: string; slot: number } | null>(null);
   const dragStart = useRef<{ id: string; y: number; moved: boolean } | null>(null);
   const justDragged = useRef(false);
-  const channelList = useRef<HTMLUListElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  const [voice, setVoice] = useState<VoiceState>(NO_VOICE);
+  const [levels, setLevels] = useState<VoiceLevels | null>(null);
   const live = useRef(state);
   live.current = state;
 
@@ -42,6 +49,14 @@ export function Shell({ bridge, status }: Props) {
   );
   const loadMembers = useCallback(
     () => bridge.members().then((members) => dispatch({ type: "members", members })),
+    [bridge],
+  );
+  const loadVoice = useCallback(
+    () =>
+      bridge
+        .voiceState()
+        .then(setVoice)
+        .catch(() => undefined),
     [bridge],
   );
 
@@ -61,10 +76,12 @@ export function Shell({ bridge, status }: Props) {
   useEffect(() => {
     loadUnread().then(loadChannels);
     loadMembers();
+    loadVoice();
     const unlisten = bridge.onEvent((event) => {
       dispatch({ type: "event", event });
-      if (event.type === "channels") loadChannels();
-      if (event.type === "members") loadMembers();
+      if (event.type === "channels") loadChannels().then(loadVoice);
+      if (event.type === "members") loadMembers().then(loadVoice);
+      if (event.type === "voice") loadVoice();
       if (event.type === "message") {
         if (isActive(event.message.channel)) seen(event.message.channel);
         else loadUnread();
@@ -79,7 +96,14 @@ export function Shell({ bridge, status }: Props) {
       unlisten.then((stop) => stop());
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [bridge, loadChannels, loadMembers, loadUnread, isActive, seen]);
+  }, [bridge, loadChannels, loadMembers, loadUnread, loadVoice, isActive, seen]);
+
+  useEffect(() => {
+    const stop = bridge.onVoiceLevels(setLevels);
+    return () => {
+      stop.then((f) => f());
+    };
+  }, [bridge]);
 
   useEffect(() => {
     // The startup check may have finished before this screen opened.
@@ -240,8 +264,12 @@ export function Shell({ bridge, status }: Props) {
   // --- channel order (drag with the mouse) -----------------------------------------
   // Done with pointer events rather than HTML drag and drop, which the desktop
   // window reserves for files dropped from the computer.
+  const kindOf = (id: string) => (live.current.channels.find((c) => c.id === id)?.voice ? "voice" : "text");
+
   function slotAt(y: number, id: string): number {
-    const items = Array.from(channelList.current?.querySelectorAll<HTMLElement>("[data-channel]") ?? []);
+    const items = Array.from(
+      rail.current?.querySelectorAll<HTMLElement>(`[data-channel][data-kind="${kindOf(id)}"]`) ?? [],
+    );
     return items
       .filter((el) => el.dataset.channel !== id)
       .filter((el) => {
@@ -265,13 +293,19 @@ export function Shell({ bridge, status }: Props) {
       justDragged.current = true;
       setTimeout(() => (justDragged.current = false), 0);
       setDrag(null);
-      const ids = live.current.channels.map((c) => c.id);
-      const others = ids.filter((id) => id !== start.id);
-      others.splice(slotAt(e.clientY, start.id), 0, start.id);
-      if (others.join() === ids.join()) return;
-      const byId = new Map(live.current.channels.map((c) => [c.id, c]));
-      dispatch({ type: "channels", channels: others.map((id) => byId.get(id)!) });
-      bridge.orderChannels(others).catch((err) => {
+      // Channels move within their own section; text ones stay above voice ones.
+      const all = live.current.channels;
+      const ids = all.map((c) => c.id);
+      const kind = kindOf(start.id);
+      const same = all.filter((c) => (c.voice ? "voice" : "text") === kind && c.id !== start.id).map((c) => c.id);
+      same.splice(slotAt(e.clientY, start.id), 0, start.id);
+      const text = kind === "text" ? same : all.filter((c) => !c.voice).map((c) => c.id);
+      const voiced = kind === "voice" ? same : all.filter((c) => c.voice).map((c) => c.id);
+      const next = [...text, ...voiced];
+      if (next.join() === ids.join()) return;
+      const byId = new Map(all.map((c) => [c.id, c]));
+      dispatch({ type: "channels", channels: next.map((id) => byId.get(id)!) });
+      bridge.orderChannels(next).catch((err) => {
         loadChannels();
         say(errorText(err));
       });
@@ -295,11 +329,112 @@ export function Shell({ bridge, status }: Props) {
   const others = state.members.filter((m) => !m.me);
   const onlineOthers = others.filter((m) => m.online);
   const lamp = onlineOthers.length > 0 ? "online" : "alone";
+  const textChannels = state.channels.filter((c) => !c.voice);
+  const voiceChannels = state.channels.filter((c) => c.voice);
+  const view = state.view;
+  const voiceView = view?.kind === "voice" ? (state.channels.find((c) => c.id === view.id) ?? null) : null;
+  const inVoice = voice.channel ? (state.channels.find((c) => c.id === voice.channel) ?? null) : null;
+
+  async function openVoice(channel: Channel) {
+    dispatch({ type: "open-voice", channelId: channel.id });
+    if (voice.channel === channel.id) return;
+    try {
+      setVoice(await bridge.voiceJoin(channel.id));
+    } catch (err) {
+      const text = textChannels[0];
+      if (text) dispatch({ type: "system", channelId: text.id, text: errorText(err) });
+    }
+  }
+
+  function channelItem(channel: Channel, list: Channel[]) {
+    const isVoice = !!channel.voice;
+    const unread = isVoice ? 0 : (state.unread[channel.id] ?? 0);
+    const current = isVoice ? voiceView?.id === channel.id : channel.id === activeId;
+    // Where the line shows: before the channel that would end up after the dragged one.
+    const sameKind = drag && list.some((c) => c.id === drag.id);
+    const others = sameKind ? list.filter((c) => c.id !== drag!.id) : [];
+    const lineBefore = sameKind && others[drag!.slot]?.id === channel.id;
+    const lineAfter = sameKind && drag!.slot === others.length && others[others.length - 1]?.id === channel.id;
+    const people = isVoice ? voice.members.filter((m) => m.channel === channel.id) : [];
+    return (
+      <li
+        key={channel.id}
+        data-channel={channel.id}
+        data-kind={isVoice ? "voice" : "text"}
+        className={[
+          "channel-item",
+          canManage && "movable",
+          drag?.id === channel.id && "dragging",
+          lineBefore && "line-before",
+          lineAfter && "line-after",
+        ]
+          .filter(Boolean)
+          .join(" ")}
+        onPointerDown={(e) => {
+          if (!canManage || e.button !== 0 || (e.target as Element).closest(".channel-edit")) return;
+          dragStart.current = { id: channel.id, y: e.clientY, moved: false };
+        }}
+      >
+        <div className="channel-row">
+          <button
+            type="button"
+            className={`channel${current ? " active" : ""}${unread ? " unread" : ""}${voice.channel === channel.id ? " joined" : ""}`}
+            aria-current={current ? "page" : undefined}
+            onClick={() => {
+              if (justDragged.current) return;
+              if (isVoice) openVoice(channel);
+              else dispatch({ type: "open", channelId: channel.id });
+            }}
+          >
+            {isVoice ? <SpeakerIcon size={14} /> : <span className="hash">#</span>}
+            <span className="channel-name">{channel.name}</span>
+            {unread > 0 && !current && <span className="badge">{unread > 99 ? "99+" : unread}</span>}
+          </button>
+          {canManage && (
+            <button
+              type="button"
+              className="channel-edit"
+              onClick={() => setEditing(channel.id)}
+              aria-label={`Edit ${channel.name}`}
+            >
+              edit
+            </button>
+          )}
+        </div>
+        {people.length > 0 && (
+          <ul className="voice-people">
+            {people.map((m) => {
+              const talking = m.me ? !!levels?.talking : !!levels?.speaking.includes(m.id);
+              return (
+                <li key={m.id} className={`voice-person${talking && !m.muted ? " talking" : ""}`}>
+                  <span className="voice-mini" style={{ "--hue": avatarHue(m.id) } as CSSProperties}>
+                    {initials(m.name)}
+                  </span>
+                  <span className="voice-person-name">{m.name}</span>
+                  {m.deafened ? (
+                    <span className="voice-state deafened" title="Deafened">
+                      <HeadphonesIcon off size={12} />
+                    </span>
+                  ) : (
+                    m.muted && (
+                      <span className="voice-state muted" title="Muted">
+                        <MicIcon off size={12} />
+                      </span>
+                    )
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </li>
+    );
+  }
 
   return (
     <BridgeContext.Provider value={bridge}>
       <div className="shell">
-        <nav className="rail" aria-label="Channels">
+        <nav className="rail" aria-label="Channels" ref={rail}>
           <header className="rail-head">
             <span className="brand small">WIRED</span>
             <span
@@ -320,57 +455,16 @@ export function Shell({ bridge, status }: Props) {
             </button>
           )}
 
-          <h2 className="rail-title">Channels</h2>
-          <ul className={`channel-list${drag ? " reordering" : ""}`} ref={channelList}>
-            {state.channels.map((channel) => {
-              const unread = state.unread[channel.id] ?? 0;
-              const current = channel.id === activeId;
-              // Where the line shows: before the channel that would end up after the dragged one.
-              const others = drag ? state.channels.filter((c) => c.id !== drag.id) : [];
-              const lineBefore = drag && others[drag.slot]?.id === channel.id;
-              const lineAfter = drag && drag.slot === others.length && others[others.length - 1]?.id === channel.id;
-              return (
-                <li
-                  key={channel.id}
-                  data-channel={channel.id}
-                  className={[
-                    "channel-item",
-                    canManage && "movable",
-                    drag?.id === channel.id && "dragging",
-                    lineBefore && "line-before",
-                    lineAfter && "line-after",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                  onPointerDown={(e) => {
-                    if (!canManage || e.button !== 0 || (e.target as Element).closest(".channel-edit")) return;
-                    dragStart.current = { id: channel.id, y: e.clientY, moved: false };
-                  }}
-                >
-                  <button
-                    type="button"
-                    className={`channel${current ? " active" : ""}${unread ? " unread" : ""}`}
-                    aria-current={current ? "page" : undefined}
-                    onClick={() => !justDragged.current && dispatch({ type: "open", channelId: channel.id })}
-                  >
-                    <span className="hash">#</span>
-                    <span className="channel-name">{channel.name}</span>
-                    {unread > 0 && !current && <span className="badge">{unread > 99 ? "99+" : unread}</span>}
-                  </button>
-                  {canManage && (
-                    <button
-                      type="button"
-                      className="channel-edit"
-                      onClick={() => setEditing(channel.id)}
-                      aria-label={`Edit #${channel.name}`}
-                    >
-                      edit
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
+          <div className={`channel-list${drag ? " reordering" : ""}`}>
+            <h2 className="rail-title">Channels</h2>
+            <ul className="channel-group">{textChannels.map((c) => channelItem(c, textChannels))}</ul>
+            {voiceChannels.length > 0 && (
+              <>
+                <h2 className="rail-title">Voice</h2>
+                <ul className="channel-group">{voiceChannels.map((c) => channelItem(c, voiceChannels))}</ul>
+              </>
+            )}
+          </div>
 
           <div className="admin-actions">
             <button type="button" className="ghost" onClick={() => setDialog("invite")}>
@@ -382,6 +476,23 @@ export function Shell({ bridge, status }: Props) {
               </button>
             )}
           </div>
+
+          {inVoice && (
+            <div className="voice-bar" role="status">
+              <button
+                type="button"
+                className="voice-bar-where"
+                onClick={() => dispatch({ type: "open-voice", channelId: inVoice.id })}
+              >
+                <span className={`voice-bar-lamp${levels?.problem ? " problem" : ""}`} />
+                <span>
+                  <span className="voice-bar-title">{levels?.problem ? "No sound" : "Voice connected"}</span>
+                  <span className="voice-bar-channel">{inVoice.name}</span>
+                </span>
+              </button>
+              <VoiceButtons bridge={bridge} voice={voice} />
+            </div>
+          )}
 
           <footer className="me">
             <button type="button" className="me-name" onClick={() => setDialog("rename")} title="Change your name">
@@ -417,7 +528,7 @@ export function Shell({ bridge, status }: Props) {
             sendInMemory(Array.from(e.dataTransfer.files));
           }}
         >
-          <RoomBackground />
+          {!voiceView && <RoomBackground />}
           {dropping && <div className="drop-hint">Drop to send</div>}
           {state.view?.kind === "missed" ? (
             <Missed
@@ -425,6 +536,15 @@ export function Shell({ bridge, status }: Props) {
               channels={state.channels}
               unread={state.unread}
               onOpen={(id) => dispatch({ type: "open", channelId: id })}
+            />
+          ) : voiceView ? (
+            <VoiceRoom
+              bridge={bridge}
+              channel={voiceView}
+              voice={voice}
+              levels={levels}
+              channels={state.channels}
+              onError={(text) => textChannels[0] && dispatch({ type: "system", channelId: textChannels[0].id, text })}
             />
           ) : active ? (
             <>
@@ -490,7 +610,6 @@ export function Shell({ bridge, status }: Props) {
               </ul>
             </>
           )}
-          {others.length === 0 && <p className="field-hint present-hint">Just you for now.</p>}
         </aside>
 
         {dialog === "channel" && (
@@ -498,7 +617,10 @@ export function Shell({ bridge, status }: Props) {
             bridge={bridge}
             onClose={() => setDialog(null)}
             onCreated={(channel) => {
-              loadChannels().then(() => dispatch({ type: "open", channelId: channel.id }));
+              loadChannels().then(() => {
+                if (channel.voice) dispatch({ type: "open-voice", channelId: channel.id });
+                else dispatch({ type: "open", channelId: channel.id });
+              });
               setDialog(null);
             }}
           />
@@ -510,6 +632,7 @@ export function Shell({ bridge, status }: Props) {
             bridge={bridge}
             known={update}
             ownedGroup={me?.creator ? (status.group?.name ?? null) : null}
+            inCall={!!voice.channel}
             onBackup={() => setDialog("backup")}
             onClose={() => setDialog(null)}
           />

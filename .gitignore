@@ -10,3 +10,6 @@ desktop/src-tauri/gen/
 *.db-wal
 .env
 /release/
+
+# Windows WebRTC build (scripts/build-webrtc-windows.ps1)
+target-webrtc/

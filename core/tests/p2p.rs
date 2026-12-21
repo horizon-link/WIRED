@@ -288,9 +288,13 @@ async fn admins_manage_channels() {
     .await;
     let games = b.create_channel("games").unwrap().id;
     b.rename_channel(&chat(&b), "talk").unwrap();
-    b.order_channels(&[games.clone(), find(&b, "talk").unwrap()])
+    let voice = find(&b, "voice").unwrap();
+    b.order_channels(&[games.clone(), voice, find(&b, "talk").unwrap()])
         .unwrap();
-    until("a sees the changes", || names(&a) == ["games", "talk"]).await;
+    until("a sees the changes", || {
+        names(&a) == ["games", "voice", "talk"]
+    })
+    .await;
     assert!(b.delete_group().is_err(), "admins can't delete the group");
 
     a.set_admin(&kei, false).unwrap();
@@ -558,4 +562,106 @@ async fn strangers_get_no_files() {
     if let Ok(bytes) = got {
         assert!(!bytes.windows(10).any(|w| w == b"top secret"));
     }
+}
+
+// --- voice -----------------------------------------------------------------------
+
+#[tokio::test]
+async fn voice_reaches_people_in_the_same_channel() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let voice = find(&a, "voice").expect("new groups have a voice channel");
+    assert!(
+        a.voice_join(&chat(&a)).is_err(),
+        "text channels aren't for voice"
+    );
+    let mut heard = b.voice_packets();
+
+    a.voice_join(&voice).unwrap();
+    b.voice_join(&voice).unwrap();
+    until("both see each other in voice", || {
+        a.voice_state().members.len() == 2 && b.voice_state().members.len() == 2
+    })
+    .await;
+
+    // Datagrams can be lost, so send a few and expect most to arrive.
+    for i in 0..20u8 {
+        a.send_voice(bytes::Bytes::from(vec![i; 80]));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let mut got = 0;
+    while let Ok(Some(packet)) =
+        tokio::time::timeout(Duration::from_millis(500), heard.recv()).await
+    {
+        assert_eq!(packet.from, a.id());
+        assert_eq!(packet.data.len(), 80);
+        got += 1;
+    }
+    assert!(got >= 15, "only {got} of 20 arrived");
+
+    // Muted: nothing goes out, and the others see it.
+    a.voice_set(true, false);
+    until("b sees a muted", || {
+        b.voice_state().members.iter().any(|m| !m.me && m.muted)
+    })
+    .await;
+    a.send_voice(bytes::Bytes::from_static(b"secret"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), heard.recv())
+            .await
+            .is_err()
+    );
+
+    // In another voice channel: not heard either.
+    a.voice_set(false, false);
+    let other = a.create_channel_of_kind("lounge", true).unwrap().id;
+    until("b sees lounge", || find(&b, "lounge").is_some()).await;
+    a.voice_join(&other).unwrap();
+    until("b sees a move", || {
+        b.voice_state()
+            .members
+            .iter()
+            .any(|m| !m.me && m.channel == other)
+    })
+    .await;
+    a.send_voice(bytes::Bytes::from_static(b"elsewhere"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), heard.recv())
+            .await
+            .is_err()
+    );
+
+    // Leaving clears it for everyone.
+    a.voice_leave();
+    until("b sees a leave", || b.voice_state().members.len() == 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_just_joined_sees_who_is_already_talking() {
+    let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = open(a_dir.path()).await;
+    a.create_group("friends", "ana").unwrap();
+    let voice = a.channels().into_iter().find(|c| c.voice).unwrap().id;
+    // Ana is already in voice before kei is even in the group.
+    a.voice_join(&voice).unwrap();
+
+    let invite = a.create_invite(24).await.unwrap();
+    let b = open(b_dir.path()).await;
+    b.join(&invite, "kei").unwrap();
+    until("kei sees ana in voice", || {
+        b.voice_state()
+            .members
+            .iter()
+            .any(|m| m.name == "ana" && m.channel == voice)
+    })
+    .await;
+
+    b.voice_join(&voice).unwrap();
+    until("ana sees kei in voice", || {
+        a.voice_state()
+            .members
+            .iter()
+            .any(|m| m.name == "kei" && m.channel == voice)
+    })
+    .await;
 }
