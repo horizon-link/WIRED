@@ -72,6 +72,16 @@ $include = Join-Path $prefix "include\webrtc-audio-processing-2"
 $absl = Get-ChildItem (Join-Path $src "subprojects\abseil-cpp-*") -Directory | Select-Object -First 1
 if (-not $absl) { throw "Abseil's headers weren't found" }
 $defines = "-DWEBRTC_LIBRARY_IMPL -DWEBRTC_WIN -D_WIN32 -DNOMINMAX"
+# Clang older than the Visual Studio C++ library expects is refused unless
+# this is set (Microsoft's switch for that check).
+$clangOk = "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"
+# Visual Studio's own clang-cl matches its C++ library; fall back to PATH.
+$clangCl = Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin\clang-cl.exe"
+if (-not (Test-Path $clangCl)) { $clangCl = "clang-cl" }
+Write-Host "Wrapper compiler: $clangCl"
+# cc splits flags on spaces and keeps quotes, so no quotes; these paths
+# have no spaces.
+if ("$($absl.FullName)$include" -match " ") { throw "A build path has a space in it" }
 
 # For the next steps: where the crate finds WebRTC, and the flags its small
 # C++ wrapper (cc) and its bindings (bindgen) need.
@@ -80,11 +90,11 @@ $llvm = "C:\Program Files\LLVM\bin"
     "WEBRTC_AUDIO_PROCESSING_INCLUDE=$include"
     "WEBRTC_AUDIO_PROCESSING_LIB=$libs"
     "WIRED_WEBRTC_EXTRA_LIBS=$libs"
-    "CXXFLAGS=/std:c++20 /EHsc $defines -I`"$($absl.FullName)`""
+    "CXXFLAGS=/std:c++20 /EHsc $defines $clangOk -I$($absl.FullName)"
     # The crate's wrapper is built with GCC-style flags that Visual Studio's
     # cl rejects; clang-cl accepts them and makes compatible objects.
-    "CXX_x86_64_pc_windows_msvc=clang-cl"
-    "BINDGEN_EXTRA_CLANG_ARGS=$defines -I`"$($absl.FullName)`" -I`"$include`""
+    "CXX_x86_64_pc_windows_msvc=$clangCl"
+    "BINDGEN_EXTRA_CLANG_ARGS=$defines $clangOk -I$($absl.FullName) -I$include"
     "LIBCLANG_PATH=$llvm"
 ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
