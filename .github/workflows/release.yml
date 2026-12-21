@@ -14,7 +14,7 @@ jobs:
     # An older Ubuntu, so the program runs on older distros as well as new ones.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Check the tag matches the app's version
         run: |
           version=$(sh scripts/version.sh)
@@ -25,7 +25,7 @@ jobs:
             libasound2-dev libclang-dev
           # WebRTC (echo cancellation) needs a newer meson than this Ubuntu has.
           python3 -m pip install meson ninja
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm ci && npm run build
@@ -37,7 +37,7 @@ jobs:
       - run: cargo build --release --locked
         working-directory: desktop/src-tauri
       - run: sh scripts/package-linux.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: linux
           path: release/*.tar.gz
@@ -45,8 +45,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm ci && npm run build
@@ -80,7 +80,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p release
           cp desktop/src-tauri/target/release/bundle/nsis/*-setup.exe "release/wired-windows-x86_64-setup-$version.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: windows
           path: release/*.exe
@@ -89,8 +89,8 @@ jobs:
     needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
         with:
           path: release
           merge-multiple: true
