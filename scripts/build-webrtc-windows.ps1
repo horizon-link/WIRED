@@ -81,6 +81,9 @@ $llvm = "C:\Program Files\LLVM\bin"
     "WEBRTC_AUDIO_PROCESSING_LIB=$libs"
     "WIRED_WEBRTC_EXTRA_LIBS=$libs"
     "CXXFLAGS=/std:c++20 /EHsc $defines -I`"$($absl.FullName)`""
+    # The crate's wrapper is built with GCC-style flags that Visual Studio's
+    # cl rejects; clang-cl accepts them and makes compatible objects.
+    "CXX_x86_64_pc_windows_msvc=clang-cl"
     "BINDGEN_EXTRA_CLANG_ARGS=$defines -I`"$($absl.FullName)`" -I`"$include`""
     "LIBCLANG_PATH=$llvm"
 ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
