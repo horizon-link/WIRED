@@ -44,6 +44,10 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    env:
+      # C runtime built into the app, so it runs without the Visual C++
+      # Redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5

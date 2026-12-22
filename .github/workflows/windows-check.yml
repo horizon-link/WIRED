@@ -12,6 +12,10 @@ on:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      # C runtime built into the app, so it runs without the Visual C++
+      # Redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -57,7 +61,14 @@ jobs:
       - name: DLLs the app needs
         working-directory: desktop/src-tauri
         shell: pwsh
-        run: dumpbin /nologo /dependents target\release\wired-desktop.exe
+        run: |
+          $out = dumpbin /nologo /dependents target\release\wired-desktop.exe
+          $out
+          # Only Windows' own DLLs: no .exe files, and no Visual C++ runtime
+          # (it doesn't come with Windows).
+          $odd = $out | Where-Object { $_ -match "^\s+\S+\.\w+$" } |
+            Where-Object { $_ -notmatch "\.dll$" -or $_ -match "msvcp|vcruntime|concrt" }
+          if ($odd) { Write-Host "::error::The app depends on: $($odd -join ', ')"; exit 1 }
       - name: Test with echo cancellation
         id: tests
         continue-on-error: true

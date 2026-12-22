@@ -42,10 +42,11 @@ if ($cached) {
     New-Item -ItemType Directory -Force $work, $libs | Out-Null
     Copy-Item (Join-Path $crate.FullName "webrtc-audio-processing") $src -Recurse
 
-    # Static, with the same C runtime Rust uses (/MD). Abseil comes along as a
-    # meson subproject. C++20: some WebRTC files use C++20 initializers, which
+    # Static, with the C runtime built in (/MT), like the Rust side
+    # (crt-static, set by the workflow): WIRED then doesn't need the Visual
+    # C++ Redistributable installed. Abseil comes along as a meson subproject. C++20: some WebRTC files use C++20 initializers, which
     # GCC and Clang accept in C++17 mode but Visual Studio doesn't.
-    meson setup $build $src --buildtype=release --default-library=static -Db_vscrt=md -Dcpp_std=c++20 --prefix=$prefix
+    meson setup $build $src --buildtype=release --default-library=static -Db_vscrt=mt -Dcpp_std=c++20 --prefix=$prefix
     Check "meson setup"
     # Keep the output, so the real compiler errors can be shown on failure.
     $log = Join-Path $work "compile.log"
@@ -63,9 +64,11 @@ if ($cached) {
     Check "meson install"
 
     # meson names static libraries libNAME.a even on Windows. Copy each as
-    # NAME.lib, the name the Visual Studio linker looks for.
-    $found = Get-ChildItem $build -Recurse -Include "*.a", "*.lib" -File |
-        Where-Object { $_.FullName -notmatch "\\(test|tests|testing)\\" }
+    # NAME.lib, the name the Visual Studio linker looks for. Only those: the
+    # build also makes demo programs, whose .lib files would make WIRED
+    # depend on those programs' .exe files.
+    $found = Get-ChildItem $build -Recurse -Filter "lib*.a" -File |
+        Where-Object { $_.FullName -notmatch "\\(test|tests|testing|examples)\\" }
     foreach ($lib in $found) {
         $name = $lib.BaseName -replace "^lib", ""
         Copy-Item $lib.FullName (Join-Path $libs "$name.lib") -Force
