@@ -129,7 +129,11 @@ export function ImageCropper({
   function onWheel(e: WheelEvent<HTMLDivElement>) {
     if (!size) return;
     const box = e.currentTarget.getBoundingClientRect();
-    const factor = Math.exp(-e.deltaY / 400);
+    // Mice report a notch in lines or pixels, and some send big jumps: turn it
+    // into pixels and cap it, so one notch is always a small step (about 12%).
+    const pixels = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
+    const step = Math.max(-100, Math.min(100, pixels));
+    const factor = Math.exp(-step / 900);
     setPlace((p) => zoomAt(p, p.zoom * factor, e.clientX - box.left, e.clientY - box.top, stage, size));
   }
 
