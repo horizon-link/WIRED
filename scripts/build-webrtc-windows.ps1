@@ -94,7 +94,9 @@ $llvm = "C:\Program Files\LLVM\bin"
     # The crate's wrapper is built with GCC-style flags that Visual Studio's
     # cl rejects; clang-cl accepts them and makes compatible objects.
     "CXX_x86_64_pc_windows_msvc=$clangCl"
-    "BINDGEN_EXTRA_CLANG_ARGS=$defines $clangOk -I$($absl.FullName) -I$include"
+    # bindgen splits this like a Unix shell (a backslash escapes the next
+    # character), so it gets forward slashes.
+    "BINDGEN_EXTRA_CLANG_ARGS=$defines $clangOk -I$($absl.FullName -replace '\\', '/') -I$($include -replace '\\', '/')"
     "LIBCLANG_PATH=$llvm"
 ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
