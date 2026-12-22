@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { avatarHue, initials } from "../lib/appearance";
-import { ago } from "../lib/format";
 import type { Member } from "../types";
 import { MicIcon } from "./VoiceIcons";
 
@@ -52,11 +51,7 @@ export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVol
   }, [anchor, onClose]);
 
   const role = member.creator ? "Owner" : member.admin ? "Admin" : "Member";
-  const status = member.online
-    ? "Online"
-    : member.last_seen
-      ? `Last seen ${ago(member.last_seen)}`
-      : "Not seen online yet";
+  const online = member.me || member.online;
 
   return (
     <div
@@ -82,7 +77,7 @@ export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVol
       <dl className="person-facts">
         <div>
           <dt>Status</dt>
-          <dd className={member.online ? "on" : undefined}>{member.me ? "Online" : status}</dd>
+          <dd className={online ? "on" : undefined}>{online ? "Online" : "Offline"}</dd>
         </div>
         {member.joined && (
           <div>

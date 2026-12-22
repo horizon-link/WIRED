@@ -157,8 +157,6 @@ pub struct Member {
     pub admin: bool,
     /// When they joined the group (ms).
     pub joined: Option<i64>,
-    /// When we last had a connection to them (ms). None if never.
-    pub last_seen: Option<i64>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -1081,12 +1079,6 @@ impl Node {
                 creator: creator.as_deref() == Some(id.as_str()),
                 admin: state.admins.contains(id),
                 joined: state.joined.get(id).copied(),
-                last_seen: inner
-                    .store
-                    .get(&format!("seen:{id}"))
-                    .ok()
-                    .flatten()
-                    .and_then(|v| v.parse().ok()),
             })
             .collect()
     }
@@ -2027,9 +2019,6 @@ impl Inner {
                 },
             );
         }
-        let _ = self
-            .store
-            .set(&format!("seen:{remote}"), &now_ms().to_string());
         self.emit(NodeEvent::Members);
         if voice_capable {
             // Tell them where we are in voice, and listen for their audio.
@@ -2083,9 +2072,6 @@ impl Inner {
             }
         };
         if removed {
-            let _ = self
-                .store
-                .set(&format!("seen:{remote}"), &now_ms().to_string());
             self.emit(NodeEvent::Members);
             self.emit(NodeEvent::Voice);
         }

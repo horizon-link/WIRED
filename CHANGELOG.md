@@ -7,7 +7,7 @@ What changed in each version of WIRED. Versions follow
 
 ### Added
 
-- Click anyone's name to see their card: role, online status or when they were last seen, and when they joined.
+- Click anyone's name to see their card: role, whether they're online, and when they joined.
 - Mute someone for yourself, or set their volume, from their card. Saved on your computer only.
 
 ### Changed

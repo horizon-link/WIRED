@@ -86,8 +86,6 @@ export interface Member {
   admin: boolean;
   /** When they joined the group (ms). */
   joined: number | null;
-  /** When you were last connected to them (ms), if ever. */
-  last_seen: number | null;
 }
 
 export type NodeEvent =

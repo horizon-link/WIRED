@@ -189,7 +189,7 @@ export function demoBridge(preset: string | null): Bridge {
       { id: "voice", name: "voice", voice: true },
     ];
     members = [
-      { id: me.id, name: myName, online: true, me: true, creator: true, admin: false, joined: Date.now() - 20 * DAY, last_seen: null },
+      { id: me.id, name: myName, online: true, me: true, creator: true, admin: false, joined: Date.now() - 20 * DAY },
     ];
   }
 
@@ -200,9 +200,9 @@ export function demoBridge(preset: string | null): Bridge {
     const kei = { id: "kei", name: "kei" };
     const mika = { id: "mika", name: "mika" };
     members.push(
-      { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true, joined: Date.now() - 19 * DAY, last_seen: Date.now() },
-      { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false, joined: Date.now() - 7 * DAY, last_seen: Date.now() - 3 * 3600_000 },
-      { id: "rei", name: "rei", online: true, me: false, creator: false, admin: false, joined: Date.now() - 2 * DAY, last_seen: Date.now() },
+      { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true, joined: Date.now() - 19 * DAY },
+      { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false, joined: Date.now() - 7 * DAY },
+      { id: "rei", name: "rei", online: true, me: false, creator: false, admin: false, joined: Date.now() - 2 * DAY },
     );
     voice.members = [
       { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false },
