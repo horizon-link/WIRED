@@ -77,16 +77,19 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: ./scripts/build-webrtc-windows.ps1
+      # PowerShell, not bash: Git Bash has its own link.exe, which would be
+      # used instead of Visual Studio's linker.
       - name: Build the installer
         working-directory: desktop/src-tauri
-        shell: bash
+        shell: pwsh
         run: |
-          if [ "${{ steps.webrtc.outcome }}" = "success" ]; then
+          if ("${{ steps.webrtc.outcome }}" -eq "success") {
             npx --yes @tauri-apps/cli@2 build --bundles nsis --ci
-          else
-            echo "::warning::WebRTC didn't build; this Windows release has noise suppression but no echo cancellation."
+          } else {
+            Write-Host "::warning::WebRTC didn't build; this Windows release has noise suppression but no echo cancellation."
             npx --yes @tauri-apps/cli@2 build --bundles nsis --ci -- --no-default-features
-          fi
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Name it like the Linux file
         shell: bash
         run: |
