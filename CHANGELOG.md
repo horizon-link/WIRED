@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
 ### Added
 
 - Voice channels. Click one to join and talk; leave whenever you like. New groups start with one, and the owner and admins can make more (New channel, Voice).
