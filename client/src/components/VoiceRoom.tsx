@@ -1,11 +1,12 @@
 import { useState, type CSSProperties } from "react";
 import { errorText, type Bridge } from "../bridge";
-import { avatarHue, initials } from "../lib/appearance";
+import { avatarHue } from "../lib/appearance";
 import type { Channel, VoiceLevels, VoiceMember, VoiceState } from "../types";
 import { HeadphonesIcon, LeaveIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
 import { Wires } from "./Wires";
 import { useOpenPerson } from "../lib/context";
 import { MutedForMe } from "./PersonCard";
+import { Face } from "./Avatar";
 
 interface Props {
   bridge: Bridge;
@@ -40,6 +41,7 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, m
   return (
     <section className="voice-room" aria-label={`Voice channel ${channel.name}`}>
       <div className="voice-scene" aria-hidden="true">
+        <div className="voice-picture" />
         <Wires />
       </div>
       <header className="room-head voice-head">
@@ -111,7 +113,7 @@ function Tile({
         onClick={(e) => openPerson(member.id, e.currentTarget)}
         aria-label={member.name}
       >
-        {initials(member.name)}
+        <Face id={member.id} name={member.name} />
       </button>
       {mutedForMe && <MutedForMe size={14} />}
       <span className="voice-name">

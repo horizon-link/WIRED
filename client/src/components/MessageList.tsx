@@ -1,5 +1,5 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
-import { avatarHue, initials } from "../lib/appearance";
+import { avatarHue } from "../lib/appearance";
 import { buildStream, formatTime } from "../lib/format";
 import { parseMarkdown, plainText, previewLink, type Block } from "../lib/markdown";
 import { Attachment } from "./Attachment";
@@ -7,6 +7,7 @@ import { Markdown } from "./Markdown";
 import { LinkCard } from "./LinkCard";
 import type { Message, ReplyView } from "../types";
 import { MembersContext, useOpenPerson } from "../lib/context";
+import { Face } from "./Avatar";
 
 interface Props {
   channelId: string;
@@ -111,7 +112,7 @@ export function MessageRow({
       </time>
       {head && !message.system && (
         <span className="avatar" aria-hidden="true" style={{ "--hue": avatarHue(message.author.id) } as CSSProperties}>
-          {initials(message.author.name)}
+          <Face id={message.author.id} name={message.author.name} />
         </span>
       )}
       {/* Every row carries the name; the message style decides when it shows. */}

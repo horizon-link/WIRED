@@ -5,6 +5,19 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Profile pictures: click your name at the bottom left to choose one. Everyone gets it by themselves.
+- See who's typing under the message box.
+
+### Changed
+
+- "My picture" backgrounds show behind voice channels too.
+
+### Fixed
+
+- The Fade slider's knob could slip past the ends of the bar.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

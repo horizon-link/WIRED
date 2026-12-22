@@ -38,6 +38,11 @@ export interface Bridge {
   markRead(channel: string): Promise<void>;
   unread(): Promise<Record<string, number>>;
   setName(name: string): Promise<void>;
+  /** A small picture's bytes (see lib/avatar). */
+  setAvatar(bytes: Uint8Array): Promise<void>;
+  removeAvatar(): Promise<void>;
+  /** Call as you type; the app only tells the others now and then. */
+  typing(channel: string): Promise<void>;
   exportIdentity(): Promise<string>;
   restoreIdentity(key: string): Promise<Status>;
   onEvent(handler: (event: NodeEvent) => void): Promise<() => void>;
@@ -128,6 +133,9 @@ async function tauriBridge(): Promise<Bridge> {
     markRead: (channel) => invoke("mark_read", { channel }),
     unread: () => invoke("unread"),
     setName: (name) => invoke("set_name", { name }),
+    setAvatar: (bytes) => invoke("set_avatar", bytes),
+    removeAvatar: () => invoke("remove_avatar"),
+    typing: (channel) => invoke("typing", { channel }),
     exportIdentity: () => invoke("export_identity"),
     restoreIdentity: (key) => invoke("restore_identity", { key }),
     onEvent: (handler) => listen<NodeEvent>("wired", (e) => handler(e.payload)),

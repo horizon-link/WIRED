@@ -103,6 +103,8 @@ export interface Member {
   admin: boolean;
   /** When they joined the group (ms). */
   joined: number | null;
+  /** Hash of their profile picture, once it's on this computer. */
+  avatar?: string | null;
 }
 
 export type NodeEvent =
@@ -111,7 +113,8 @@ export type NodeEvent =
   | { type: "group" }
   | { type: "channels" }
   | { type: "members" }
-  | { type: "voice" };
+  | { type: "voice" }
+  | { type: "typing"; channel: string; member: string };
 
 export interface VoiceMember {
   id: string;

@@ -230,6 +230,23 @@ select:focus {
   pointer-events: none;
 }
 
+/* "My picture" from Appearance, faded the same as behind the messages. */
+.voice-picture {
+  display: none;
+  position: absolute;
+  inset: 0;
+  background: var(--bg-image) center / cover no-repeat;
+  opacity: var(--bg-opacity, 0.3);
+}
+
+[data-bg="custom"] .voice-picture {
+  display: block;
+}
+
+[data-bg="custom"] .voice-scene .wires {
+  display: none;
+}
+
 .voice-scene::after {
   content: "";
   position: absolute;

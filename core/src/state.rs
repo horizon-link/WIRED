@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::{event::Body, store::StoredEvent};
+use crate::{event::Body, files::FileRef, store::StoredEvent};
 
 /// A join may arrive a little after its invite expired because of clock drift.
 const CLOCK_SLACK_MS: i64 = 5 * 60 * 1000;
@@ -31,6 +31,8 @@ pub struct GroupState {
     pub group: Option<GroupInfo>,
     /// author key → display name
     pub members: BTreeMap<String, String>,
+    /// author key → their profile picture
+    pub avatars: BTreeMap<String, FileRef>,
     /// author key → when they joined (their signed join time, ms)
     pub joined: BTreeMap<String, i64>,
     /// Members the owner made admins. The owner isn't listed here.
@@ -96,6 +98,14 @@ impl GroupState {
                 Body::Profile { name } if member => {
                     state.members.insert(p.author.clone(), name.clone());
                 }
+                Body::Avatar { file } if member => match file {
+                    Some(file) => {
+                        state.avatars.insert(p.author.clone(), file.clone());
+                    }
+                    None => {
+                        state.avatars.remove(&p.author);
+                    }
+                },
                 Body::Channel {
                     channel,
                     name,

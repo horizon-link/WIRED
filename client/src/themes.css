@@ -273,7 +273,7 @@
 
 [data-theme="navi"] .primary:active:not(:disabled),
 [data-theme="navi"] .ghost:active:not(:disabled),
-[data-theme="navi"] input,
+[data-theme="navi"] input:not([type="range"]),
 [data-theme="navi"] textarea,
 [data-theme="navi"] .composer {
   border: 2px solid;
@@ -447,7 +447,7 @@
 }
 
 /* text fields */
-[data-theme="xp"] input,
+[data-theme="xp"] input:not([type="range"]),
 [data-theme="xp"] textarea,
 [data-theme="xp"] .composer {
   background: #fff;

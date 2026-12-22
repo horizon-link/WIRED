@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { HELP_LINES, MARKDOWN_GUIDE, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
+import { expireTyping, startTyping, stopTyping, typingText, type Typing } from "../lib/typing";
 import { MAX_REPLIES, type Channel, type Member, type Message, type Status } from "../types";
 import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
-import { avatarHue, initials } from "../lib/appearance";
-import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
+import { avatarHue } from "../lib/appearance";
+import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, ProfileDialog } from "./AdminDialogs";
 import { BridgeContext, MembersContext, PersonContext, useAppearance } from "../lib/context";
 import { MutedForMe, PersonCard } from "./PersonCard";
 import { Composer } from "./Composer";
@@ -15,6 +16,7 @@ import { Missed } from "./Missed";
 import { SettingsDialog } from "./SettingsDialog";
 import { HeadphonesIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
 import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
+import { Face } from "./Avatar";
 
 const NO_VOICE: VoiceState = { channel: null, muted: false, deafened: false, members: [] };
 
@@ -42,6 +44,9 @@ export function Shell({ bridge, status }: Props) {
   const [volumes, setVolumes] = useState<Record<string, number>>({});
   const [mutedPeople, setMutedPeople] = useState<string[]>([]);
   const [person, setPerson] = useState<{ id: string; anchor: HTMLElement } | null>(null);
+  // Who's typing where, and when we last said we are.
+  const [typing, setTyping] = useState<Typing>({});
+  const saidTyping = useRef(0);
   // Messages the next one will reply to, per channel.
   const [replying, setReplying] = useState<Record<string, Message[]>>({});
   const replyingNow = useRef(replying);
@@ -96,7 +101,9 @@ export function Shell({ bridge, status }: Props) {
       if (event.type === "channels") loadChannels().then(loadVoice);
       if (event.type === "members") loadMembers().then(loadVoice);
       if (event.type === "voice") loadVoice();
+      if (event.type === "typing") setTyping((t) => startTyping(t, event.channel, event.member));
       if (event.type === "message") {
+        setTyping((t) => stopTyping(t, event.message.channel, event.message.author.id));
         if (isActive(event.message.channel)) seen(event.message.channel);
         else loadUnread();
       }
@@ -220,6 +227,21 @@ export function Shell({ bridge, status }: Props) {
       stop.then((f) => f());
     };
   }, [bridge]);
+
+  // Forget whoever went quiet.
+  const anyoneTyping = Object.keys(typing).length > 0;
+  useEffect(() => {
+    if (!anyoneTyping) return;
+    const timer = setInterval(() => setTyping((t) => expireTyping(t)), 1000);
+    return () => clearInterval(timer);
+  }, [anyoneTyping]);
+
+  function typed() {
+    const now = Date.now();
+    if (!activeId || now - saidTyping.current < 1000) return;
+    saidTyping.current = now;
+    bridge.typing(activeId).catch(() => undefined);
+  }
 
   function addReply(message: Message) {
     const list = replying[message.channel] ?? [];
@@ -479,7 +501,7 @@ export function Shell({ bridge, status }: Props) {
                 <li key={m.id} className={`voice-person${talking && !m.muted ? " talking" : ""}`}>
                   <button type="button" className="voice-person-who" onClick={(e) => openPerson(m.id, e.currentTarget)}>
                     <span className="voice-mini" style={{ "--hue": avatarHue(m.id) } as CSSProperties}>
-                      {initials(m.name)}
+                      <Face id={m.id} name={m.name} />
                     </span>
                     <span className="voice-person-name">{m.name}</span>
                   </button>
@@ -506,7 +528,7 @@ export function Shell({ bridge, status }: Props) {
 
   return (
     <BridgeContext.Provider value={bridge}>
-      <PersonContext.Provider value={openPerson}>
+      <People open={openPerson} members={state.members}>
         <div className="shell">
           <nav className="rail" aria-label="Channels" ref={rail}>
             <header className="rail-head">
@@ -569,7 +591,12 @@ export function Shell({ bridge, status }: Props) {
             )}
 
             <footer className="me">
-              <button type="button" className="me-name" onClick={() => setDialog("rename")} title="Change your name">
+              <button type="button" className="me-name" onClick={() => setDialog("rename")} title="Edit your profile">
+                {me && (
+                  <span className="me-face" style={{ "--hue": avatarHue(me.id) } as CSSProperties}>
+                    <Face id={me.id} name={me.name} />
+                  </span>
+                )}
                 {me?.name ?? status.name ?? "…"}
               </button>
               <button
@@ -638,26 +665,24 @@ export function Shell({ bridge, status }: Props) {
                   </div>
                 )}
 
-                <MembersContext.Provider value={state.members}>
-                  <MessageList
-                    channelId={active.id}
-                    channelName={active.name}
-                    messages={state.messages[active.id] ?? []}
-                    awayFrom={state.divider[active.id] ?? null}
-                    hasMore={state.hasMore[active.id] ?? false}
-                    loaded={state.loaded[active.id] ?? false}
-                    loadingOlder={loadingOlder}
-                    onLoadOlder={loadOlder}
-                    onReply={addReply}
-                  />
-                </MembersContext.Provider>
+                <MessageList
+                  channelId={active.id}
+                  channelName={active.name}
+                  messages={state.messages[active.id] ?? []}
+                  awayFrom={state.divider[active.id] ?? null}
+                  hasMore={state.hasMore[active.id] ?? false}
+                  loaded={state.loaded[active.id] ?? false}
+                  loadingOlder={loadingOlder}
+                  onLoadOlder={loadOlder}
+                  onReply={addReply}
+                />
 
                 <Composer
                   username={me?.name ?? "you"}
                   channelName={active.name}
                   disabled={false}
                   onSend={send}
-                  onTyping={() => undefined}
+                  onTyping={typed}
                   onAttach={attach}
                   onPasteFiles={sendInMemory}
                   onPasteClipboard={pasteClipboard}
@@ -666,7 +691,13 @@ export function Shell({ bridge, status }: Props) {
                   onClearReplies={() => setReplies(active.id, [])}
                   members={state.members}
                 />
-                <div className="typing" />
+                <div className="typing" aria-live="polite">
+                  {typingText(
+                    Object.keys(typing[active.id] ?? {})
+                      .map((id) => state.members.find((m) => m.id === id && !m.me)?.name)
+                      .filter((name): name is string => Boolean(name)),
+                  )}
+                </div>
               </>
             ) : (
               <div className="room-empty">No channels yet.</div>
@@ -724,9 +755,7 @@ export function Shell({ bridge, status }: Props) {
           {editingChannel && (
             <EditChannelDialog bridge={bridge} channel={editingChannel} onClose={() => setEditing(null)} />
           )}
-          {dialog === "rename" && (
-            <RenameDialog bridge={bridge} current={me?.name ?? ""} onClose={() => setDialog(null)} />
-          )}
+          {dialog === "rename" && me && <ProfileDialog bridge={bridge} me={me} onClose={() => setDialog(null)} />}
         </div>
         {person && personMember && (
           <PersonCard
@@ -741,8 +770,25 @@ export function Shell({ bridge, status }: Props) {
             onClose={closePerson}
           />
         )}
-      </PersonContext.Provider>
+      </People>
     </BridgeContext.Provider>
+  );
+}
+
+/** Who's in the group, and opening their card: for everything inside. */
+function People({
+  open,
+  members,
+  children,
+}: {
+  open: (id: string, anchor: HTMLElement) => void;
+  members: Member[];
+  children: ReactNode;
+}) {
+  return (
+    <PersonContext.Provider value={open}>
+      <MembersContext.Provider value={members}>{children}</MembersContext.Provider>
+    </PersonContext.Provider>
   );
 }
 
@@ -770,7 +816,10 @@ function MemberRow({
   return (
     <li className={`member${member.online ? " online" : ""}`}>
       <button type="button" className="member-open" onClick={(e) => onOpen(member.id, e.currentTarget)}>
-        <span className="dot" />
+        <span className="member-face" style={{ "--hue": avatarHue(member.id) } as CSSProperties}>
+          <Face id={member.id} name={member.name} />
+          <span className="dot" />
+        </span>
         <span className="member-name">{member.name}</span>
         {mutedForMe && <MutedForMe />}
         {role && <span className="role">{role}</span>}

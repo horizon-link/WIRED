@@ -1,6 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { errorText, type Bridge } from "../bridge";
-import type { Channel } from "../types";
+import { avatarHue, initials } from "../lib/appearance";
+import { shrinkPicture } from "../lib/avatar";
+import type { Channel, Member } from "../types";
+import { Face } from "./Avatar";
 import { Dialog } from "./Dialog";
 
 async function copy(text: string): Promise<boolean> {
@@ -161,31 +164,91 @@ export function BackupDialog({ bridge, onClose }: { bridge: Bridge; onClose: () 
   );
 }
 
-export function RenameDialog({
+/** Your name and picture, as everyone sees them. */
+export function ProfileDialog({
   bridge,
-  current,
+  me,
   onClose,
 }: {
   bridge: Bridge;
-  current: string;
+  me: Member;
   onClose: () => void;
 }) {
-  const [name, setName] = useState(current);
+  const [name, setName] = useState(me.name);
+  // A new picture to send, `null` to take it away, `undefined` to leave it.
+  const [picture, setPicture] = useState<Uint8Array | null | undefined>(undefined);
+  const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
+  useEffect(() => {
+    if (!picture) return setPreview(null);
+    const url = URL.createObjectURL(new Blob([picture.slice()]));
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [picture]);
+
+  async function choose(file: File | undefined) {
+    if (!file) return;
+    setError(null);
     try {
-      await bridge.setName(name);
-      onClose();
+      setPicture(await shrinkPicture(file));
     } catch (err) {
       setError(errorText(err));
     }
   }
 
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      if (picture) await bridge.setAvatar(picture);
+      else if (picture === null) await bridge.removeAvatar();
+      if (name.trim() !== me.name) await bridge.setName(name);
+      onClose();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const hasPicture = picture === undefined ? Boolean(me.avatar) : picture !== null;
   return (
-    <Dialog title="Change your name" onClose={onClose}>
+    <Dialog title="Your profile" onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
+        <div className="profile-picture">
+          <span className="profile-face" style={{ "--hue": avatarHue(me.id) } as CSSProperties}>
+            {preview ? (
+              <img className="face" src={preview} alt="" />
+            ) : picture === null ? (
+              initials(name || me.name)
+            ) : (
+              <Face id={me.id} name={name || me.name} />
+            )}
+          </span>
+          <span className="profile-picture-actions">
+            <button type="button" className="ghost" onClick={() => input.current?.click()}>
+              {hasPicture ? "Choose another picture" : "Choose a picture"}
+            </button>
+            {hasPicture && (
+              <button type="button" className="ghost" onClick={() => setPicture(null)}>
+                Remove picture
+              </button>
+            )}
+          </span>
+          <input
+            ref={input}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif"
+            hidden
+            onChange={(e) => {
+              choose(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </div>
         <label>
           Your name
           <input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} autoFocus required />
@@ -197,8 +260,8 @@ export function RenameDialog({
           <button type="button" className="ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="primary">
-            Save name
+          <button type="submit" className="primary" disabled={busy}>
+            Save
           </button>
         </div>
       </form>

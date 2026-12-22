@@ -23,6 +23,10 @@ pub const MAX_REPLIES: usize = 5;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_CHANNELS: usize = 200;
+/// Profile pictures are made small before sending; this is the most allowed.
+pub const MAX_AVATAR_BYTES: u64 = 512 * 1024;
+/// The kinds of picture a profile picture can be.
+pub const AVATAR_MIMES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -87,6 +91,12 @@ pub enum Body {
     },
     /// The owner erases the whole group on every member's computer.
     DeleteGroup,
+    /// The author's profile picture, or none to take it away. A small picture
+    /// file that everyone downloads by itself. Older apps keep and pass it on.
+    Avatar {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<FileRef>,
+    },
     /// A kind from a newer version. Kept and forwarded, not shown.
     #[serde(other)]
     Unknown,
@@ -106,6 +116,7 @@ impl Body {
             Body::DeleteChannel { .. } => "delete_channel",
             Body::OrderChannels { .. } => "order_channels",
             Body::DeleteGroup => "delete_group",
+            Body::Avatar { .. } => "avatar",
             Body::Unknown => "unknown",
         }
     }
@@ -201,6 +212,11 @@ fn within_limits(body: &Body) -> bool {
         Body::OrderChannels { channels } => {
             channels.len() <= MAX_CHANNELS && channels.iter().all(|c| c.len() <= 64)
         }
+        Body::Avatar { file } => file.as_ref().is_none_or(|f| {
+            f.within_limits()
+                && f.size <= MAX_AVATAR_BYTES
+                && AVATAR_MIMES.contains(&f.mime.as_str())
+        }),
         Body::Invite { .. } | Body::DeleteGroup | Body::Unknown => true,
     }
 }

@@ -218,6 +218,23 @@ export function demoBridge(preset: string | null): Bridge {
       { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false, joined: Date.now() - 7 * DAY },
       { id: "rei", name: "rei", online: true, me: false, creator: false, admin: false, joined: Date.now() - 2 * DAY },
     );
+    // Made-up pictures (plain shapes) for two of them.
+    const picture = (svg: string) =>
+      addFile("avatar.svg", "image/svg+xml", svg.length, `data:image/svg+xml,${encodeURIComponent(svg)}`, true).hash;
+    const keiPic = picture(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1d3557"/><circle cx="32" cy="32" r="22" fill="none" stroke="#7fe7ec" stroke-width="3"/><circle cx="32" cy="32" r="11" fill="#e0344b"/></svg>`,
+    );
+    const reiPic = picture(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#2a2434"/><path d="M0 44 Q20 30 32 40 T64 28" stroke="#cfe3e0" stroke-width="2" fill="none"/><path d="M0 52 Q24 40 36 50 T64 40" stroke="#7fe7ec" stroke-width="2" fill="none"/><circle cx="46" cy="18" r="7" fill="#f3a6b1"/></svg>`,
+    );
+    members = members.map((m) => (m.id === kei.id ? { ...m, avatar: keiPic } : m.id === "rei" ? { ...m, avatar: reiPic } : m));
+    // Someone typing, now and then.
+    if (new URLSearchParams(location.search).has("typing")) {
+      setInterval(() => {
+        emit({ type: "typing", channel: "chat", member: kei.id });
+        emit({ type: "typing", channel: "chat", member: "rei" });
+      }, 2000);
+    }
     voice.members = [
       { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false },
       { id: "rei", name: "rei", channel: "voice", muted: true, deafened: false, me: false },
@@ -336,6 +353,17 @@ export function demoBridge(preset: string | null): Bridge {
       members = members.map((m) => (m.me ? { ...m, name } : m));
       emit({ type: "members" });
     },
+    setAvatar: async (bytes) => {
+      const url = URL.createObjectURL(new Blob([bytes.slice()], { type: "image/png" }));
+      const view = addFile("avatar.png", "image/png", bytes.length, url, true);
+      members = members.map((m) => (m.me ? { ...m, avatar: view.hash } : m));
+      emit({ type: "members" });
+    },
+    removeAvatar: async () => {
+      members = members.map((m) => (m.me ? { ...m, avatar: null } : m));
+      emit({ type: "members" });
+    },
+    typing: async () => undefined,
     exportIdentity: async () => "wired-key1:0000000000000000000000000000000000000000000000000000000000000000",
     restoreIdentity: async () => status,
     onEvent: async (handler) => {

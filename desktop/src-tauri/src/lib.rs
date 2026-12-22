@@ -227,6 +227,33 @@ async fn set_name(state: State<'_, AppState>, name: String) -> Res<()> {
         .map_err(|e| e.to_string())
 }
 
+/// Your profile picture, as the bytes of a small picture the window made.
+#[tauri::command]
+async fn set_avatar(state: State<'_, AppState>, request: tauri::ipc::Request<'_>) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the picture's bytes.".into());
+    };
+    node(&state)
+        .await
+        .set_avatar(bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_avatar(state: State<'_, AppState>) -> Res<()> {
+    node(&state)
+        .await
+        .remove_avatar()
+        .map_err(|e| e.to_string())
+}
+
+/// Called as you type; the core only tells the others now and then.
+#[tauri::command]
+async fn typing(state: State<'_, AppState>, channel: String) -> Res<()> {
+    node(&state).await.typing(&channel);
+    Ok(())
+}
+
 #[tauri::command]
 async fn export_identity(state: State<'_, AppState>) -> Res<String> {
     Ok(node(&state).await.export_identity())
@@ -422,6 +449,9 @@ pub fn run() {
             mark_read,
             unread,
             set_name,
+            set_avatar,
+            remove_avatar,
+            typing,
             export_identity,
             restore_identity,
             app_info,

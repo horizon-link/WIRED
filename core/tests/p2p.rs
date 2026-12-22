@@ -740,3 +740,59 @@ async fn mentions_are_found_by_name() {
     let other = got.iter().find(|m| m.text.starts_with("@anabel")).unwrap();
     assert!(!other.mentions_me);
 }
+
+/// A tiny real PNG (1×1).
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+#[tokio::test]
+async fn profile_pictures_reach_everyone_by_themselves() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+
+    assert!(a.set_avatar(b"not a picture at all").is_err());
+    assert!(a.set_avatar(&vec![0u8; 600 * 1024]).is_err());
+
+    a.set_avatar(PNG).unwrap();
+    let mine = a.members().into_iter().find(|m| m.me).unwrap().avatar;
+    assert!(mine.is_some(), "your own picture shows right away");
+
+    until("kei has ana's picture", || {
+        b.members()
+            .iter()
+            .any(|m| m.name == "ana" && m.avatar == mine)
+    })
+    .await;
+    assert!(b.file_path(mine.as_ref().unwrap()).is_some());
+
+    a.remove_avatar().unwrap();
+    until("the picture is gone for kei", || {
+        b.members()
+            .iter()
+            .any(|m| m.name == "ana" && m.avatar.is_none())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn typing_reaches_the_others() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let mut events = b.subscribe();
+    a.typing(&chat(&a));
+    let got = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(wired_core::NodeEvent::Typing { channel, member }) = events.recv().await {
+                return (channel, member);
+            }
+        }
+    })
+    .await
+    .expect("kei hears ana typing");
+    assert_eq!(got, (chat(&b), a.id().to_string()));
+}

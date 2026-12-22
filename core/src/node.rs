@@ -33,8 +33,8 @@ use tokio::{
 
 use crate::{
     event::{
-        Body, Event, FORMAT_VERSION, MAX_MENTIONS, MAX_NAME_CHARS, MAX_REPLIES, MAX_TEXT_CHARS,
-        Payload, SignedEvent, key_hex, parse_key,
+        AVATAR_MIMES, Body, Event, FORMAT_VERSION, MAX_AVATAR_BYTES, MAX_MENTIONS, MAX_NAME_CHARS,
+        MAX_REPLIES, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex, parse_key,
     },
     files::{
         self, ALPN_FILES, AUTO_DOWNLOAD, COPY_LIMIT, Fetched, FileRef, FileStore,
@@ -175,6 +175,8 @@ pub struct Member {
     pub admin: bool,
     /// When they joined the group (ms).
     pub joined: Option<i64>,
+    /// Hash of their profile picture, once it's on this computer.
+    pub avatar: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -208,6 +210,12 @@ pub enum NodeEvent {
     Members,
     /// Someone joined or left a voice channel, or muted.
     Voice,
+    /// Someone is writing in a channel. Repeated while they type; the UI
+    /// forgets it after a few seconds without one.
+    Typing {
+        channel: String,
+        member: String,
+    },
 }
 
 // --- wire format --------------------------------------------------------------------
@@ -234,6 +242,8 @@ enum Frame {
     /// Which voice channel someone is in, and whether they're muted. Only sent
     /// to apps that said they understand voice.
     Voice(VoicePresence),
+    /// "I'm typing in this channel." Only sent directly, never stored.
+    Typing { channel: String },
     /// Anything a newer app sends that this one doesn't know. Ignored.
     #[serde(other)]
     Unknown,
@@ -245,6 +255,8 @@ const CAP_VOICE: &str = "voice1";
 const VOICE_REFRESH: Duration = Duration::from_secs(3);
 /// After leaving, keep repeating that for this long.
 const VOICE_LEFT_REPEAT: Duration = Duration::from_secs(30);
+/// While someone types, say so at most this often.
+const TYPING_EVERY: Duration = Duration::from_secs(3);
 
 /// Where someone is in voice. `channel: None` means not in a voice channel.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -427,6 +439,8 @@ pub struct Inner {
     voice_until: Mutex<Option<std::time::Instant>>,
     /// Where incoming audio goes (the app's audio engine).
     voice_in: Mutex<Option<mpsc::Sender<VoicePacket>>>,
+    /// When we last said we're typing, per channel.
+    typing_sent: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 /// What we know about a file from the message that brought it.
@@ -511,6 +525,7 @@ impl Node {
             tasks: Mutex::new(Vec::new()),
             files,
             voice: Mutex::new(VoicePresence::default()),
+            typing_sent: Mutex::new(HashMap::new()),
             voice_until: Mutex::new(None),
             voice_in: Mutex::new(None),
             downloading: Mutex::new(HashMap::new()),
@@ -715,6 +730,60 @@ impl Node {
         self.0.store.set("my_name", &name)?;
         self.0.write(Body::Profile { name })?;
         Ok(())
+    }
+
+    /// Sets your profile picture: a small PNG, JPEG, WebP or GIF (the app makes
+    /// it small before sending). Everyone downloads it by themselves.
+    pub fn set_avatar(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        if bytes.len() as u64 > MAX_AVATAR_BYTES {
+            bail!("That picture is too big for a profile picture.");
+        }
+        let Some(mime) = avatar_mime(bytes) else {
+            bail!("A profile picture has to be a PNG, JPEG, WebP or GIF.");
+        };
+        let hash = self.0.files.put_bytes(bytes)?;
+        let ext = mime.trim_start_matches("image/").replace("jpeg", "jpg");
+        let file = FileRef {
+            hash,
+            name: format!("avatar.{ext}"),
+            size: bytes.len() as u64,
+            mime: mime.to_string(),
+        };
+        self.0.remember_file(&file, &self.0.me);
+        self.0.write(Body::Avatar { file: Some(file) })?;
+        self.0.emit(NodeEvent::Members);
+        Ok(())
+    }
+
+    /// Takes your profile picture away, for everyone.
+    pub fn remove_avatar(&self) -> anyhow::Result<()> {
+        self.0.write(Body::Avatar { file: None })?;
+        self.0.emit(NodeEvent::Members);
+        Ok(())
+    }
+
+    /// Tells the others you're typing in `channel`. Call it as you type: it
+    /// only sends now and then.
+    pub fn typing(&self, channel: &str) {
+        if !self.channels().iter().any(|c| c.id == channel && !c.voice) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        {
+            let mut sent = self.0.typing_sent.lock().unwrap();
+            if sent
+                .get(channel)
+                .is_some_and(|t| now.duration_since(*t) < TYPING_EVERY)
+            {
+                return;
+            }
+            sent.insert(channel.to_string(), now);
+        }
+        for peer in self.0.peers.lock().unwrap().values() {
+            let _ = peer.tx.try_send(Frame::Typing {
+                channel: channel.to_string(),
+            });
+        }
     }
 
     pub fn channels(&self) -> Vec<ChannelInfo> {
@@ -1133,6 +1202,11 @@ impl Node {
                 creator: creator.as_deref() == Some(id.as_str()),
                 admin: state.admins.contains(id),
                 joined: state.joined.get(id).copied(),
+                avatar: state
+                    .avatars
+                    .get(id)
+                    .filter(|f| inner.local_file(&f.hash).is_some())
+                    .map(|f| f.hash.clone()),
             })
             .collect()
     }
@@ -1217,6 +1291,20 @@ impl Node {
 
 impl Inner {
     // --- voice ----------------------------------------------------------------------
+
+    /// A peer is typing. Only members, and only in text channels we know.
+    fn peer_typing(&self, peer: &str, channel: String) {
+        let known = {
+            let state = self.state.lock().unwrap();
+            state.is_member(peer) && state.channels.iter().any(|c| c.id == channel && !c.voice)
+        };
+        if known {
+            self.emit(NodeEvent::Typing {
+                channel,
+                member: peer.to_string(),
+            });
+        }
+    }
 
     /// A peer told us where they are in voice.
     fn peer_voice(&self, peer: &str, conn_id: u64, presence: VoicePresence) {
@@ -1359,6 +1447,16 @@ impl Inner {
 
     fn emit_file(&self, file: &FileRef, error: Option<String>) {
         let view = self.file_view(file);
+        let avatar = self
+            .state
+            .lock()
+            .unwrap()
+            .avatars
+            .values()
+            .any(|f| f.hash == file.hash);
+        if avatar && matches!(view.state, FileState::Ready) {
+            self.emit(NodeEvent::Members);
+        }
         self.emit(NodeEvent::File {
             hash: view.hash,
             state: view.state,
@@ -1614,6 +1712,13 @@ impl Inner {
                 let _ = self.store.delete(&format!("read:{channel}"));
             }
         }
+        // Profile pictures download by themselves, also ones missed before a restart.
+        for (author, file) in &state.avatars {
+            if self.local_file(&file.hash).is_none() {
+                self.remember_file(file, author);
+                self.wanted.lock().unwrap().insert(file.hash.clone());
+            }
+        }
         *self.state.lock().unwrap() = state;
     }
 
@@ -1825,6 +1930,13 @@ impl Inner {
                 self.emit(NodeEvent::Message { message });
             }
         } else {
+            if let Body::Avatar { file: Some(file) } = &event.payload.body {
+                self.remember_file(file, &author);
+                if self.local_file(&file.hash).is_none() {
+                    self.wanted.lock().unwrap().insert(file.hash.clone());
+                    self.retry_wanted();
+                }
+            }
             self.reload_state();
             self.emit(NodeEvent::Group);
             self.emit(NodeEvent::Channels);
@@ -2163,6 +2275,7 @@ impl Inner {
                     }
                 }
                 Ok(Frame::Voice(presence)) => self.peer_voice(&remote, conn_id, presence),
+                Ok(Frame::Typing { channel }) => self.peer_typing(&remote, channel),
                 Ok(Frame::Hello { .. } | Frame::Unknown) => {}
                 Err(e) => break Err(e),
             }
@@ -2200,6 +2313,23 @@ fn quote(text: &str) -> String {
     } else {
         one_line
     }
+}
+
+/// What kind of picture `bytes` really is, going by its first bytes, if it's
+/// one a profile picture can be.
+fn avatar_mime(bytes: &[u8]) -> Option<&'static str> {
+    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return None;
+    };
+    AVATAR_MIMES.contains(&mime).then_some(mime)
 }
 
 /// `||secret||` becomes `[spoiler]`, so a quote never shows what's hidden,

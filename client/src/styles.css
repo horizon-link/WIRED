@@ -96,6 +96,15 @@ textarea {
   width: 100%;
 }
 
+/* Sliders draw their own track: the box around text fields would push the
+   knob past the ends of the bar. */
+input[type="range"] {
+  padding: 0;
+  border: none;
+  background: none;
+  accent-color: var(--signal);
+}
+
 input:focus,
 textarea:focus {
   border-color: var(--signal);
@@ -1468,4 +1477,82 @@ ol.md-list {
 .spoiler.shown > * {
   pointer-events: auto;
   visibility: visible;
+}
+
+/* --- profile pictures ---------------------------------------------------------- */
+
+/* The picture fills whatever circle it's in. */
+.face {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.me-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.me-face,
+.member-face {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: hsl(var(--hue) 42% 40%);
+  color: #fff;
+  font-size: 10px;
+}
+
+.member:not(.online) .member-face {
+  opacity: 0.45;
+}
+
+/* The online dot sits on the picture's corner. */
+.member-face .dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--panel);
+  background: var(--faint);
+}
+
+.member.online .member-face .dot {
+  border-color: var(--panel);
+  background: var(--signal);
+}
+
+.profile-picture {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 4px;
+}
+
+.profile-face {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: hsl(var(--hue) 42% 40%);
+  color: #fff;
+  font-family: var(--display);
+  font-size: 34px;
+}
+
+.profile-picture-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
 }

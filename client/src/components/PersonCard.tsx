@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { avatarHue, initials } from "../lib/appearance";
+import { avatarHue } from "../lib/appearance";
 import type { Member } from "../types";
 import { MicIcon } from "./VoiceIcons";
+import { Face } from "./Avatar";
 
 interface Props {
   member: Member;
@@ -63,7 +64,7 @@ export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVol
     >
       <header className="person-head">
         <span className="person-avatar" style={{ "--hue": avatarHue(member.id) } as CSSProperties}>
-          {initials(member.name)}
+          <Face id={member.id} name={member.name} />
         </span>
         <div className="person-who">
           <span className="person-name">{member.name}</span>
