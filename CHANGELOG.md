@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-22
+
 ### Changed
 
 - Choosing the part of a profile picture happens in a bigger window that shows the whole picture.
