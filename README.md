@@ -21,6 +21,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 
 - Channels with full history, kept on each member's computer
 - Reply to up to 5 messages at once, and @mention people by name
+- Markdown: bold, italic, strike, spoilers, quotes, lists and headings
 - Messages sent while you're offline wait on your friends' computers and reach you the next time you're online together, with their original times and a "while you were away" view
 - If the person who wrote something is gone, any friend who has it passes it on
 - Single-use invites, and every message is signed by its author

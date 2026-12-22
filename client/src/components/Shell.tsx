@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties } from "react";
 import { errorText, type Bridge } from "../bridge";
-import { HELP_LINES, parseCommand } from "../lib/commands";
+import { HELP_LINES, MARKDOWN_GUIDE, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
 import { MAX_REPLIES, type Channel, type Member, type Message, type Status } from "../types";
 import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
@@ -303,6 +303,9 @@ export function Shell({ bridge, status }: Props) {
           return;
         case "help":
           HELP_LINES.forEach(say);
+          return;
+        case "markdown":
+          say(MARKDOWN_GUIDE);
           return;
         case "who": {
           const names = state.members.filter((m) => m.online && !m.me).map((m) => m.name);

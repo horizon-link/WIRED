@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Member, Message } from "../types";
+import { plainText } from "../lib/markdown";
 
 interface Props {
   username: string;
@@ -153,7 +154,7 @@ export function Composer({
             <li key={m.id}>
               <span className="replying-label">Replying to</span> <span className="quote-author">{m.author.name}</span>{" "}
               <span className="quote-text">
-                {m.text.replace(/\s+/g, " ") || (m.files.length === 1 ? "a file" : `${m.files.length} files`)}
+                {plainText(m.text) || (m.files.length === 1 ? "a file" : `${m.files.length} files`)}
               </span>
               <button
                 type="button"

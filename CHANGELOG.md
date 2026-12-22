@@ -7,6 +7,14 @@ What changed in each version of WIRED. Versions follow
 
 ## [0.8.0] - 2026-12-22
 
+### Added
+
+- Markdown in messages: **bold**, *italic*, ~~strike~~, ||spoilers||, quotes, lists and headings. Type `.markdown` to see how.
+
+### Changed
+
+- Reply quotes and link previews never show what's inside a spoiler.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

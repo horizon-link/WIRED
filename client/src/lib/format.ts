@@ -62,29 +62,6 @@ export function buildStream(messages: Message[], awayFrom: string | null = null,
   return items;
 }
 
-export interface TextPart {
-  text: string;
-  href?: string;
-}
-
-const URL_RE = /\bhttps?:\/\/[^\s<>"']+/g;
-const TRAILING = /[.,;:!?)\]]+$/;
-
-/** Splits text into plain parts and http(s) links. Nothing else becomes a link. */
-export function splitLinks(text: string): TextPart[] {
-  const parts: TextPart[] = [];
-  let last = 0;
-  for (const match of text.matchAll(URL_RE)) {
-    const url = match[0].replace(TRAILING, "");
-    const start = match.index ?? 0;
-    if (start > last) parts.push({ text: text.slice(last, start) });
-    parts.push({ text: url, href: url });
-    last = start + url.length;
-  }
-  if (last < text.length) parts.push({ text: text.slice(last) });
-  return parts;
-}
-
 /** "3 hours ago", "yesterday", for the catch-up view. */
 export function ago(ms: number, now = Date.now()): string {
   const minutes = Math.round((now - ms) / 60_000);
@@ -107,39 +84,4 @@ export function formatSize(bytes: number): string {
     unit += 1;
   }
   return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-export type Segment =
-  | { kind: "text"; text: string }
-  | { kind: "inline"; code: string }
-  | { kind: "block"; code: string; lang: string };
-
-/** Splits out ```fenced``` code blocks and `inline` code. */
-export function splitCode(text: string): Segment[] {
-  const out: Segment[] = [];
-  const fence = /```([\w+#.-]*)[^\S\n]*\n?([\s\S]*?)```/g;
-  let last = 0;
-  const pushText = (t: string) => {
-    let i = 0;
-    for (const m of t.matchAll(/`([^`\n]+)`/g)) {
-      const at = m.index ?? 0;
-      if (at > i) out.push({ kind: "text", text: t.slice(i, at) });
-      out.push({ kind: "inline", code: m[1] });
-      i = at + m[0].length;
-    }
-    if (i < t.length) out.push({ kind: "text", text: t.slice(i) });
-  };
-  for (const m of text.matchAll(fence)) {
-    const at = m.index ?? 0;
-    if (at > last) pushText(text.slice(last, at));
-    out.push({ kind: "block", lang: m[1].toLowerCase(), code: m[2].replace(/\n$/, "") });
-    last = at + m[0].length;
-  }
-  if (last < text.length) pushText(text.slice(last));
-  return out;
-}
-
-/** The first link in a message, for a preview under it. */
-export function firstLink(text: string): string | null {
-  return splitLinks(text).find((p) => p.href)?.href ?? null;
 }

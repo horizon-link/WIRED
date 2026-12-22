@@ -212,6 +212,7 @@ export function demoBridge(preset: string | null): Bridge {
     channels.push({ id: "late-night", name: "late-night", voice: true });
     const kei = { id: "kei", name: "kei" };
     const mika = { id: "mika", name: "mika" };
+    const rei = { id: "rei", name: "rei" };
     members.push(
       { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true, joined: Date.now() - 19 * DAY },
       { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false, joined: Date.now() - 7 * DAY },
@@ -241,6 +242,12 @@ export function demoBridge(preset: string | null): Bridge {
         addFile("setup.exe", "application/x-msdownload", 48 * 1024 ** 2, null, false),
       ]),
       msg("chat", kei, "you around later?", 5),
+      msg(
+        "chat",
+        rei,
+        "## movie night\n**friday**, after *everyone* is off work\n- bring snacks\n- ~~horror~~ comedy this time\n  - kei picks\n> last time was a mess\nthe ending: ||nobody gets out||",
+        4,
+      ),
     );
     // A reply to two messages that also mentions you.
     const fanFix = messages.find((m) => m.text.startsWith("found the fix"))!;

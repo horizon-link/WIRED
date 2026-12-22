@@ -1,7 +1,9 @@
 import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
 import { avatarHue, initials } from "../lib/appearance";
-import { buildStream, firstLink, formatTime, splitCode, splitLinks } from "../lib/format";
-import { Attachment, CodeBlock } from "./Attachment";
+import { buildStream, formatTime } from "../lib/format";
+import { parseMarkdown, plainText, previewLink, type Block } from "../lib/markdown";
+import { Attachment } from "./Attachment";
+import { Markdown } from "./Markdown";
 import { LinkCard } from "./LinkCard";
 import type { Message, ReplyView } from "../types";
 import { MembersContext, useOpenPerson } from "../lib/context";
@@ -41,47 +43,19 @@ function Mentions({ text, names, mine }: { text: string; names: string[]; mine: 
   return <span>{parts}</span>;
 }
 
-function Links({ text, names, mine }: { text: string; names: string[]; mine: string | null }) {
-  return (
-    <>
-      {splitLinks(text).map((part, i) =>
-        part.href ? (
-          <a key={i} href={part.href} target="_blank" rel="noopener noreferrer">
-            {part.text}
-          </a>
-        ) : (
-          <Mentions key={i} text={part.text} names={names} mine={mine} />
-        ),
-      )}
-    </>
-  );
-}
-
 export const Body = memo(function Body({
-  text,
+  blocks,
   names = [],
   mine = null,
 }: {
-  text: string;
+  blocks: Block[];
   /** Names of the members mentioned in it. */
   names?: string[];
   /** Your own name, if you're one of them. */
   mine?: string | null;
 }) {
   return (
-    <>
-      {splitCode(text).map((seg, i) =>
-        seg.kind === "block" ? (
-          <CodeBlock key={i} code={seg.code} lang={seg.lang} />
-        ) : seg.kind === "inline" ? (
-          <code key={i} className="inline-code">
-            {seg.code}
-          </code>
-        ) : (
-          <Links key={i} text={seg.text} names={names} mine={mine} />
-        ),
-      )}
-    </>
+    <Markdown blocks={blocks} text={(text, key) => <Mentions key={key} text={text} names={names} mine={mine} />} />
   );
 });
 
@@ -99,7 +73,7 @@ function Quote({ reply }: { reply: ReplyView }) {
   if (!reply.author) {
     return <div className="quote missing">Original message isn't available</div>;
   }
-  const text = reply.text || (reply.files === 1 ? "a file" : `${reply.files} files`);
+  const text = plainText(reply.text) || (reply.files === 1 ? "a file" : `${reply.files} files`);
   return (
     <button type="button" className="quote" onClick={() => jumpTo(reply.id)} title="Go to the message">
       <span className="quote-author">{reply.author.name}</span> <span className="quote-text">{text}</span>
@@ -128,7 +102,8 @@ export function MessageRow({
   const mine =
     mentioned.find((m) => m.me)?.name ?? (message.mentions_me ? (members.find((m) => m.me)?.name ?? null) : null);
   const written = new Date(message.ts).toLocaleString();
-  const link = message.system ? null : firstLink(message.text.replace(/```[\s\S]*?```/g, ""));
+  const blocks = useMemo(() => parseMarkdown(message.text), [message.text]);
+  const link = message.system ? null : previewLink(blocks);
   return (
     <div className={classes} data-message={message.system ? undefined : message.id}>
       <time dateTime={new Date(message.ts).toISOString()} title={written}>
@@ -151,7 +126,7 @@ export function MessageRow({
         {message.replies?.map((reply) => (
           <Quote key={reply.id} reply={reply} />
         ))}
-        <Body text={message.text} names={names} mine={mine} />
+        <Body blocks={blocks} names={names} mine={mine} />
         {message.late && (
           <span
             className="late"

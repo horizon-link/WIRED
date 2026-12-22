@@ -2190,13 +2190,36 @@ impl Inner {
 /// The start of a message's text on one line, for reply quotes.
 fn quote(text: &str) -> String {
     const QUOTE_CHARS: usize = 120;
-    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let one_line = hide_spoilers(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if one_line.chars().count() > QUOTE_CHARS {
         let cut: String = one_line.chars().take(QUOTE_CHARS).collect();
         format!("{}…", cut.trim_end())
     } else {
         one_line
     }
+}
+
+/// `||secret||` becomes `[spoiler]`, so a quote never shows what's hidden,
+/// even when it's cut short in the middle of one.
+fn hide_spoilers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find("||") {
+        let after = &rest[open + 2..];
+        match after.find("||") {
+            Some(close) if close > 0 => {
+                out.push_str(&rest[..open]);
+                out.push_str("[spoiler]");
+                rest = &after[close + 2..];
+            }
+            _ => break,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Members named with @name in `text` (not `me`). A name counts when it's
@@ -2226,4 +2249,17 @@ fn mentioned(text: &str, members: &BTreeMap<String, String>, me: &str) -> Vec<St
         }
     }
     found
+}
+
+#[cfg(test)]
+mod quote_tests {
+    use super::*;
+
+    #[test]
+    fn quotes_hide_spoilers() {
+        assert_eq!(quote("the end: ||they win|| ok"), "the end: [spoiler] ok");
+        assert_eq!(quote("a || b"), "a || b");
+        let long = format!("{} ||{}||", "x".repeat(110), "secret ".repeat(5));
+        assert!(!quote(&long).contains("secret"));
+    }
 }
