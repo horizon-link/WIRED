@@ -35,31 +35,23 @@ Every friend's app keeps the group's history and talks directly to the others. T
 
 Download the latest version from [Releases](https://github.com/horizon-link/WIRED/releases/latest).
 
-**Linux:** WIRED needs WebKitGTK, which draws its window. Most desktops already have it; if not, install it first:
-
-| Distro | Command |
-| --- | --- |
-| Arch, CachyOS, Manjaro, EndeavourOS | `sudo pacman -S --needed webkit2gtk-4.1` |
-| Ubuntu 22.04+, Debian 12+, Mint, Pop!_OS | `sudo apt install libwebkit2gtk-4.1-0` |
-| Fedora | `sudo dnf install webkit2gtk4.1` |
-| openSUSE Tumbleweed | `sudo zypper install libwebkit2gtk3-4_1-0` |
-
-Then extract `wired-linux-x86_64-<version>.tar.gz` and run the installer inside. It puts WIRED in `~/.local`, adds it to your app menu, and needs no root.
+**Linux:** WIRED needs WebKitGTK. Most desktops have it; if not, install it first:
 
 ```sh
-tar xzf wired-linux-x86_64-*.tar.gz
-cd wired-linux-x86_64-*/
-sh install.sh
+sudo pacman -S --needed webkit2gtk-4.1   # Arch, CachyOS, Manjaro
+sudo apt install libwebkit2gtk-4.1-0     # Ubuntu 22.04+, Debian 12+, Mint
+sudo dnf install webkit2gtk4.1           # Fedora
 ```
 
-To uninstall, run `sh install.sh --remove`.
+Then install WIRED to `~/.local` (no root; `sh install.sh --remove` uninstalls):
 
-**Windows 10 and 11:** run `wired-windows-x86_64-setup-<version>.exe`.
+```sh
+tar xzf wired-linux-x86_64-*.tar.gz && cd wired-linux-x86_64-*/ && sh install.sh
+```
 
-- The installer isn't signed yet, so Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**.
-- WIRED's window is drawn by Microsoft WebView2. Windows 11 has it, and the installer downloads it if it's missing. On Windows versions with Edge removed, install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2) first.
+**Windows 10 and 11:** run the setup `.exe`. If Windows says "Windows protected your PC", click **More info**, then **Run anyway**. If Edge was removed from your Windows, install the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2) first.
 
-WIRED checks for new versions when it starts and shows them in **Settings**. It only updates when you click **Update**.
+WIRED checks for new versions when it starts and only updates when you click **Update** in **Settings**.
 
 ## Use it
 

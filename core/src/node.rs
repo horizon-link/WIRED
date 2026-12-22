@@ -225,6 +225,10 @@ enum Frame {
 
 /// The capability that means "understands voice frames and audio datagrams".
 const CAP_VOICE: &str = "voice1";
+/// How often to repeat our voice presence while in a voice channel.
+const VOICE_REFRESH: Duration = Duration::from_secs(3);
+/// After leaving, keep repeating that for this long.
+const VOICE_LEFT_REPEAT: Duration = Duration::from_secs(30);
 
 /// Where someone is in voice. `channel: None` means not in a voice channel.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -403,6 +407,8 @@ pub struct Inner {
     this: Weak<Inner>,
     /// Our own voice channel and mute state. Not saved: you leave on restart.
     voice: Mutex<VoicePresence>,
+    /// When we were last seen in a voice channel (for repeating that we left).
+    voice_until: Mutex<Option<std::time::Instant>>,
     /// Where incoming audio goes (the app's audio engine).
     voice_in: Mutex<Option<mpsc::Sender<VoicePacket>>>,
 }
@@ -489,6 +495,7 @@ impl Node {
             tasks: Mutex::new(Vec::new()),
             files,
             voice: Mutex::new(VoicePresence::default()),
+            voice_until: Mutex::new(None),
             voice_in: Mutex::new(None),
             downloading: Mutex::new(HashMap::new()),
             wanted: Mutex::new(HashSet::new()),
@@ -516,6 +523,18 @@ impl Node {
             }
         });
         inner.tasks.lock().unwrap().push(dialer);
+
+        let weak = Arc::downgrade(&inner);
+        let voice = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(VOICE_REFRESH).await;
+                match weak.upgrade() {
+                    Some(inner) => inner.refresh_voice(),
+                    None => break,
+                }
+            }
+        });
+        inner.tasks.lock().unwrap().push(voice);
         Ok(Node(inner))
     }
 
@@ -1158,12 +1177,41 @@ impl Inner {
         // Kept even if we don't know the channel yet: someone who just joined
         // hears where everyone is before the channel list has synced.
         // voice_state only shows real voice channels.
-        if let Some(p) = self.peers.lock().unwrap().get_mut(peer)
-            && p.conn_id == conn_id
-        {
-            p.voice = presence;
+        // Presence is repeated every few seconds during a call: only tell the
+        // UI when something changed.
+        let changed = match self.peers.lock().unwrap().get_mut(peer) {
+            Some(p) if p.conn_id == conn_id && p.voice != presence => {
+                p.voice = presence;
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            self.emit(NodeEvent::Voice);
         }
-        self.emit(NodeEvent::Voice);
+    }
+
+    /// While we're in a voice channel, repeat where we are, and for a while
+    /// after leaving, that we left. A presence message can be lost (say, while
+    /// a duplicate connection is being replaced), and we'd stay invisible, or
+    /// stuck in the call, for that friend until someone rejoined.
+    fn refresh_voice(&self) {
+        let mine = self.voice.lock().unwrap().clone();
+        let now = std::time::Instant::now();
+        {
+            let mut until = self.voice_until.lock().unwrap();
+            if mine.channel.is_some() {
+                *until = Some(now + VOICE_LEFT_REPEAT);
+            } else if until.is_none_or(|t| now > t) {
+                *until = None;
+                return;
+            }
+        }
+        for peer in self.peers.lock().unwrap().values() {
+            if peer.voice_capable {
+                let _ = peer.tx.try_send(Frame::Voice(mine.clone()));
+            }
+        }
     }
 
     /// Tells every voice-capable peer where we are now.

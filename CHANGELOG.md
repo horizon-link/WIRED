@@ -16,6 +16,10 @@ What changed in each version of WIRED. Versions follow
 - If WIRED can't open its window on Windows, it now says why instead of not appearing, and offers Microsoft's WebView2 page when that's the cause.
 - The README lists what to install first on each Linux distro and on Windows.
 
+### Fixed
+
+- Someone in a voice channel could stay invisible to a friend (or seem stuck in it after leaving) if one message got lost. Where you are in voice is now repeated every few seconds during a call.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added
