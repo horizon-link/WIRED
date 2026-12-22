@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { avatarHue, initials } from "../lib/appearance";
-import { shrinkPicture } from "../lib/avatar";
+import { shrinkPicture, type Crop } from "../lib/avatar";
 import type { Channel, Member } from "../types";
 import { Face } from "./Avatar";
+import { ImageCropper } from "./ImageCropper";
 import { Dialog } from "./Dialog";
 
 async function copy(text: string): Promise<boolean> {
@@ -180,6 +181,8 @@ export function ProfileDialog({
   const [preview, setPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // A picture just chosen, waiting for you to pick the part to show.
+  const [cropping, setCropping] = useState<File | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -189,11 +192,11 @@ export function ProfileDialog({
     return () => URL.revokeObjectURL(url);
   }, [picture]);
 
-  async function choose(file: File | undefined) {
-    if (!file) return;
+  async function cut(file: File, crop: Crop) {
+    setCropping(null);
     setError(null);
     try {
-      setPicture(await shrinkPicture(file));
+      setPicture(await shrinkPicture(file, crop));
     } catch (err) {
       setError(errorText(err));
     }
@@ -215,6 +218,13 @@ export function ProfileDialog({
   }
 
   const hasPicture = picture === undefined ? Boolean(me.avatar) : picture !== null;
+  if (cropping) {
+    return (
+      <Dialog title="Choose what to show" onClose={onClose} onEscape={() => setCropping(null)}>
+        <ImageCropper file={cropping} onCancel={() => setCropping(null)} onPick={(crop) => cut(cropping, crop)} />
+      </Dialog>
+    );
+  }
   return (
     <Dialog title="Your profile" onClose={onClose}>
       <form onSubmit={submit} className="dialog-form">
@@ -244,7 +254,11 @@ export function ProfileDialog({
             accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif"
             hidden
             onChange={(e) => {
-              choose(e.target.files?.[0]);
+              const file = e.target.files?.[0];
+              if (file) {
+                setError(null);
+                setCropping(file);
+              }
               e.target.value = "";
             }}
           />

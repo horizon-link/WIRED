@@ -4,14 +4,20 @@ export function Dialog({
   title,
   onClose,
   wide = false,
+  onEscape,
   children,
 }: {
   title: string;
   onClose: () => void;
   wide?: boolean;
+  /** Escape does this instead of closing, when given. */
+  onEscape?: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  // Only a click that starts and ends on the backdrop closes: not a drag
+  // that started inside and let go outside.
+  const pressedBackdrop = useRef(false);
 
   useEffect(() => {
     const el = ref.current;
@@ -27,8 +33,17 @@ export function Dialog({
         // React's dev mode closes and reopens on mount; only a real close counts.
         if (!ref.current?.open) onClose();
       }}
+      onCancel={(e) => {
+        if (onEscape) {
+          e.preventDefault();
+          onEscape();
+        }
+      }}
+      onPointerDown={(e) => {
+        pressedBackdrop.current = e.target === ref.current;
+      }}
       onClick={(e) => {
-        if (e.target === ref.current) onClose(); // click on the backdrop
+        if (e.target === ref.current && pressedBackdrop.current) onClose(); // click on the backdrop
       }}
       aria-labelledby="dialog-title"
     >

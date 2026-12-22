@@ -5,6 +5,14 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Changed
+
+- After choosing a profile picture, drag and zoom to pick the part of it to show.
+
+### Fixed
+
+- Letting go of a drag outside a window no longer closes it.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
