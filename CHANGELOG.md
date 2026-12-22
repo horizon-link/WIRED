@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-22
+
 ## [0.7.0] - 2026-12-22
 
 ### Added
