@@ -17,6 +17,10 @@ use crate::files::{FileRef, MAX_FILES_PER_MESSAGE};
 pub const FORMAT_VERSION: u32 = 1;
 
 pub const MAX_TEXT_CHARS: usize = 4000;
+/// A message can reply to this many others at once.
+pub const MAX_REPLIES: usize = 5;
+/// At most this many members mentioned in one message.
+pub const MAX_MENTIONS: usize = 50;
 pub const MAX_NAME_CHARS: usize = 32;
 pub const MAX_CHANNELS: usize = 200;
 
@@ -56,6 +60,13 @@ pub enum Body {
         /// Attached files. Older apps ignore this and show only the text.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<FileRef>,
+        /// Ids of the messages this one replies to (up to [`MAX_REPLIES`]).
+        /// Older apps ignore it and show only the text.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        replies: Vec<String>,
+        /// Members mentioned with @name in the text, by key.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<String>,
     },
     /// The owner makes a member an admin, or takes it back.
     Role {
@@ -170,10 +181,20 @@ fn within_limits(body: &Body) -> bool {
         Body::Genesis { group_name, name } => short(group_name) && short(name),
         Body::Profile { name } | Body::Join { name, .. } => short(name),
         Body::Channel { name, .. } | Body::RenameChannel { name, .. } => short(name),
-        Body::Message { text, files, .. } => {
+        Body::Message {
+            text,
+            files,
+            replies,
+            mentions,
+            ..
+        } => {
             text.chars().count() <= MAX_TEXT_CHARS
                 && files.len() <= MAX_FILES_PER_MESSAGE
                 && files.iter().all(FileRef::within_limits)
+                && replies.len() <= MAX_REPLIES
+                && replies.iter().all(|r| r.len() <= 64)
+                && mentions.len() <= MAX_MENTIONS
+                && mentions.iter().all(|m| m.len() <= 64)
         }
         Body::Role { member, .. } => member.len() <= 64,
         Body::DeleteChannel { channel } => channel.len() <= 64,
@@ -244,6 +265,8 @@ mod tests {
                 channel: "c".into(),
                 text: "hello".into(),
                 files: Vec::new(),
+                replies: Vec::new(),
+                mentions: Vec::new(),
             },
         );
         let event = SignedEvent::create(&key, &p).verify().unwrap();
@@ -260,6 +283,8 @@ mod tests {
                 channel: "c".into(),
                 text: "hello".into(),
                 files: Vec::new(),
+                replies: Vec::new(),
+                mentions: Vec::new(),
             },
         );
         let mut signed = SignedEvent::create(&key, &p);
@@ -286,6 +311,8 @@ mod tests {
                 channel: "c".into(),
                 text,
                 files: Vec::new(),
+                replies: Vec::new(),
+                mentions: Vec::new(),
             },
         );
         let signed = SignedEvent::create(&key, &p);

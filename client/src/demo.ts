@@ -175,6 +175,19 @@ export function demoBridge(preset: string | null): Bridge {
     };
   }
 
+  /** Quotes and @mentions, the way the core works them out. */
+  function withReplies(m: Message, replies: string[] = []): Message {
+    const quotes = [...new Set(replies)].slice(0, 5).map((id) => {
+      const q = messages.find((x) => x.id === id);
+      return q
+        ? { id, author: q.author, text: q.text.replace(/\s+/g, " ").slice(0, 120), files: q.files.length }
+        : { id, author: null, text: "", files: 0 };
+    });
+    const lower = m.text.toLowerCase();
+    const mentions = members.filter((x) => !x.me && lower.includes(`@${x.name.toLowerCase()}`)).map((x) => x.id);
+    return { ...m, replies: quotes, mentions, mentions_me: false };
+  }
+
   function makeGroup(name: string, myName: string) {
     me.name = myName;
     status = {
@@ -229,6 +242,12 @@ export function demoBridge(preset: string | null): Bridge {
       ]),
       msg("chat", kei, "you around later?", 5),
     );
+    // A reply to two messages that also mentions you.
+    const fanFix = messages.find((m) => m.text.startsWith("found the fix"))!;
+    const paste = messages.find((m) => m.text.startsWith("it was the thermal"))!;
+    const text = `@${me.name} you had the same fan noise, try this`;
+    const reply = withReplies(msg("chat", mika, text, 3), [fanFix.id, paste.id]);
+    messages.push({ ...reply, mentions: members.filter((x) => x.me).map((x) => x.id), mentions_me: true });
   }
 
   const unread = () => {
@@ -292,8 +311,8 @@ export function demoBridge(preset: string | null): Bridge {
       const firstUnread = all.find((m) => !m.mine && Number(m.id.slice(1)) > (read[channel] ?? 0));
       return { messages: page, has_more: all.length > page.length, first_unread: firstUnread?.id ?? null };
     },
-    send: async (channel, text) => {
-      const m = msg(channel, me, text, 0);
+    send: async (channel, text, replies) => {
+      const m = withReplies(msg(channel, me, text, 0), replies);
       messages.push(m);
       read[channel] = seq;
       emit({ type: "message", message: m });
@@ -343,7 +362,7 @@ export function demoBridge(preset: string | null): Bridge {
     sendFiles: async () => {
       throw "The demo can't read files from your computer. Drop or paste one instead.";
     },
-    sendBytes: async (channel, text, name, bytes) => {
+    sendBytes: async (channel, text, name, bytes, replies) => {
       const mime = name.endsWith(".png")
         ? "image/png"
         : name.endsWith(".jpg")
@@ -351,6 +370,7 @@ export function demoBridge(preset: string | null): Bridge {
           : "application/octet-stream";
       const url = URL.createObjectURL(new Blob([bytes.slice()], { type: mime }));
       const m = withFiles(msg(channel, me, text, 0), [addFile(name, mime, bytes.length, url, true)]);
+      Object.assign(m, withReplies(m, replies));
       messages.push(m);
       read[channel] = seq;
       emit({ type: "message", message: m });

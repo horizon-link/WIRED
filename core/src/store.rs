@@ -80,6 +80,7 @@ impl Store {
                  UNIQUE (author, seq)
              );
              CREATE INDEX IF NOT EXISTS events_channel ON events (channel, ts);
+             CREATE INDEX IF NOT EXISTS events_id ON events (id);
              CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);",
         )?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -270,6 +271,16 @@ impl Store {
         )
     }
 
+    /// One message by its event id, if this computer has it (and it wasn't erased).
+    pub fn message(&self, id: &str) -> Result<Option<StoredEvent>, StoreError> {
+        Ok(self
+            .load(
+                "SELECT rid, payload, sig, received_at FROM events WHERE id = ?1 AND kind = 'message'",
+                params![id],
+            )?
+            .pop())
+    }
+
     /// A page of a channel's messages, newest last. `before` is a `(ts, id)` cursor.
     pub fn messages(
         &self,
@@ -370,6 +381,8 @@ mod tests {
                     channel: "c".into(),
                     text: text.into(),
                     files: Vec::new(),
+                    replies: Vec::new(),
+                    mentions: Vec::new(),
                 },
             },
         )
@@ -443,6 +456,8 @@ mod erase_tests {
                     channel: channel.into(),
                     text: "secret".into(),
                     files: Vec::new(),
+                    replies: Vec::new(),
+                    mentions: Vec::new(),
                 },
             },
         )

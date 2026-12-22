@@ -186,10 +186,15 @@ async fn messages(
 }
 
 #[tauri::command]
-async fn send(state: State<'_, AppState>, channel: String, text: String) -> Res<MessageView> {
+async fn send(
+    state: State<'_, AppState>,
+    channel: String,
+    text: String,
+    replies: Option<Vec<String>>,
+) -> Res<MessageView> {
     node(&state)
         .await
-        .send(&channel, &text)
+        .send_reply(&channel, &text, &replies.unwrap_or_default())
         .map_err(|e| e.to_string())
 }
 

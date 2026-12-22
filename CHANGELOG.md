@@ -5,6 +5,15 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Reply to messages: hover a message and press Reply. One message can answer up to 5 others, and each one can be taken off before sending. Click a quote to jump to the original.
+- @mentions: typing @ suggests names, and messages that mention you are highlighted.
+
+### Changed
+
+- `.help` no longer explains the Enter key.
+
 ## [0.6.0] - 2026-12-22
 
 ### Added

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useReducer, useRef, useState, type CSSPropertie
 import { errorText, type Bridge } from "../bridge";
 import { HELP_LINES, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
-import type { Channel, Member, Message, Status, UpdateInfo, VoiceLevels, VoiceState } from "../types";
+import { MAX_REPLIES, type Channel, type Member, type Message, type Status } from "../types";
+import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
 import { avatarHue, initials } from "../lib/appearance";
 import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
-import { BridgeContext, PersonContext, useAppearance } from "../lib/context";
+import { BridgeContext, MembersContext, PersonContext, useAppearance } from "../lib/context";
 import { MutedForMe, PersonCard } from "./PersonCard";
 import { Composer } from "./Composer";
 import { Wires } from "./Wires";
@@ -41,6 +42,10 @@ export function Shell({ bridge, status }: Props) {
   const [volumes, setVolumes] = useState<Record<string, number>>({});
   const [mutedPeople, setMutedPeople] = useState<string[]>([]);
   const [person, setPerson] = useState<{ id: string; anchor: HTMLElement } | null>(null);
+  // Messages the next one will reply to, per channel.
+  const [replying, setReplying] = useState<Record<string, Message[]>>({});
+  const replyingNow = useRef(replying);
+  replyingNow.current = replying;
   const openPerson = useCallback((id: string, anchor: HTMLElement) => {
     setPerson((open) => (open?.id === id && open.anchor === anchor ? null : { id, anchor }));
   }, []);
@@ -201,9 +206,13 @@ export function Shell({ bridge, status }: Props) {
       else {
         setDropping(false);
         if (!channel || event.paths.length === 0) return;
+        const [replies, sent] = takeReplies(channel);
         bridge
-          .sendFiles(channel, "", event.paths.slice(0, 10))
-          .then((message) => dispatch({ type: "event", event: { type: "message", message } }))
+          .sendFiles(channel, "", event.paths.slice(0, 10), replies)
+          .then((message) => {
+            sent();
+            dispatch({ type: "event", event: { type: "message", message } });
+          })
           .catch((err) => dispatch({ type: "system", channelId: channel, text: errorText(err) }));
       }
     });
@@ -211,6 +220,28 @@ export function Shell({ bridge, status }: Props) {
       stop.then((f) => f());
     };
   }, [bridge]);
+
+  function addReply(message: Message) {
+    const list = replying[message.channel] ?? [];
+    if (list.some((m) => m.id === message.id)) return;
+    if (list.length >= MAX_REPLIES) {
+      const text = `You can reply to up to ${MAX_REPLIES} messages at once.`;
+      dispatch({ type: "system", channelId: message.channel, text });
+      return;
+    }
+    setReplying({ ...replying, [message.channel]: [...list, message] });
+    document.getElementById("composer-input")?.focus();
+  }
+
+  function setReplies(channel: string, list: Message[]) {
+    setReplying((all) => ({ ...all, [channel]: list }));
+  }
+
+  /** Ids for the message being sent in `channel`, and a way to clear them once it went out. */
+  function takeReplies(channel: string): [string[], () => void] {
+    const ids = (replyingNow.current[channel] ?? []).map((m) => m.id);
+    return [ids, () => setReplies(channel, [])];
+  }
 
   async function attach() {
     if (!activeId) return;
@@ -220,7 +251,9 @@ export function Shell({ bridge, status }: Props) {
     });
     if (paths.length === 0) return;
     try {
-      const message = await bridge.sendFiles(activeId, "", paths);
+      const [replies, sent] = takeReplies(activeId);
+      const message = await bridge.sendFiles(activeId, "", paths, replies);
+      sent();
       dispatch({ type: "event", event: { type: "message", message } });
     } catch (err) {
       say(errorText(err));
@@ -250,7 +283,9 @@ export function Shell({ bridge, status }: Props) {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const name = file.name || `pasted-${Date.now()}.${file.type.split("/")[1] ?? "bin"}`;
-        const message = await bridge.sendBytes(activeId, "", name, bytes);
+        const [replies, sent] = takeReplies(activeId);
+        const message = await bridge.sendBytes(activeId, "", name, bytes, replies);
+        sent();
         dispatch({ type: "event", event: { type: "message", message } });
       } catch (err) {
         say(errorText(err));
@@ -283,7 +318,9 @@ export function Shell({ bridge, status }: Props) {
       }
     }
     try {
-      const message: Message = await bridge.send(activeId, text);
+      const [replies, sent] = takeReplies(activeId);
+      const message: Message = await bridge.send(activeId, text, replies);
+      sent();
       dispatch({ type: "event", event: { type: "message", message } });
     } catch (err) {
       say(errorText(err));
@@ -598,16 +635,19 @@ export function Shell({ bridge, status }: Props) {
                   </div>
                 )}
 
-                <MessageList
-                  channelId={active.id}
-                  channelName={active.name}
-                  messages={state.messages[active.id] ?? []}
-                  awayFrom={state.divider[active.id] ?? null}
-                  hasMore={state.hasMore[active.id] ?? false}
-                  loaded={state.loaded[active.id] ?? false}
-                  loadingOlder={loadingOlder}
-                  onLoadOlder={loadOlder}
-                />
+                <MembersContext.Provider value={state.members}>
+                  <MessageList
+                    channelId={active.id}
+                    channelName={active.name}
+                    messages={state.messages[active.id] ?? []}
+                    awayFrom={state.divider[active.id] ?? null}
+                    hasMore={state.hasMore[active.id] ?? false}
+                    loaded={state.loaded[active.id] ?? false}
+                    loadingOlder={loadingOlder}
+                    onLoadOlder={loadOlder}
+                    onReply={addReply}
+                  />
+                </MembersContext.Provider>
 
                 <Composer
                   username={me?.name ?? "you"}
@@ -618,6 +658,10 @@ export function Shell({ bridge, status }: Props) {
                   onAttach={attach}
                   onPasteFiles={sendInMemory}
                   onPasteClipboard={pasteClipboard}
+                  replies={replying[active.id] ?? []}
+                  onRemoveReply={(id) => setReplies(active.id, (replying[active.id] ?? []).filter((m) => m.id !== id))}
+                  onClearReplies={() => setReplies(active.id, [])}
+                  members={state.members}
                 />
                 <div className="typing" />
               </>

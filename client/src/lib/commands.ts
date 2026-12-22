@@ -18,5 +18,4 @@ export const HELP_LINES = [
   ".who     who's online",
   ".invite  invite a friend",
   ".help    this list",
-  "Enter sends, Shift+Enter adds a line.",
 ];

@@ -393,7 +393,7 @@ async fn small_files_arrive_by_themselves() {
     let (a, b) = pair(&da, &db).await;
     let picture = b"\x89PNG not really a png, but bytes are bytes".to_vec();
     let sent = a
-        .send_bytes(&chat(&a), "look", "shot.png", &picture)
+        .send_bytes(&chat(&a), "look", "shot.png", &picture, &[])
         .unwrap();
     let hash = sent.files[0].hash.clone();
     assert_eq!(sent.files[0].mime, "image/png");
@@ -421,7 +421,7 @@ async fn big_files_wait_for_a_click_and_resume() {
     let original = dc.path().join("movie.mkv");
     wired_core::files::write_test_file(&original, size, 42).unwrap();
     let sent = a
-        .send_files(&chat(&a), "", vec![original.clone()])
+        .send_files(&chat(&a), "", vec![original.clone()], &[])
         .await
         .unwrap();
     let file = sent.files[0].clone();
@@ -466,7 +466,7 @@ async fn a_friend_passes_files_along_and_bad_bytes_are_refused() {
     );
     let (a, b) = pair(&da, &db).await;
     let doc = vec![7u8; 12 * 1024 * 1024]; // over the auto-download size
-    let sent = a.send_bytes(&chat(&a), "", "notes.pdf", &doc).unwrap();
+    let sent = a.send_bytes(&chat(&a), "", "notes.pdf", &doc, &[]).unwrap();
     let hash = sent.files[0].hash.clone();
     until("b sees it", || file_state(&b, &hash).is_some()).await;
     b.download(&hash).unwrap();
@@ -517,7 +517,9 @@ async fn deleting_a_channel_keeps_downloaded_files() {
     let (a, b) = pair(&da, &db).await;
     let clips = a.create_channel("clips").unwrap().id;
     until("b sees clips", || find(&b, "clips").is_some()).await;
-    let sent = a.send_bytes(&clips, "", "clip.mp4", b"tiny video").unwrap();
+    let sent = a
+        .send_bytes(&clips, "", "clip.mp4", b"tiny video", &[])
+        .unwrap();
     let hash = sent.files[0].hash.clone();
     until("b downloads it", || b.file_path(&hash).is_some()).await;
     a.delete_channel(&clips).unwrap();
@@ -531,7 +533,7 @@ async fn strangers_get_no_files() {
     let a = open(da.path()).await;
     let group = a.create_group("friends", "ana").unwrap().id;
     let sent = a
-        .send_bytes(&chat(&a), "", "secret.txt", b"top secret")
+        .send_bytes(&chat(&a), "", "secret.txt", b"top secret", &[])
         .unwrap();
 
     // Someone outside the group who knows the address, the group and the hash.
@@ -677,4 +679,64 @@ async fn members_show_when_they_joined() {
         ana.joined.unwrap() <= kei.joined.unwrap(),
         "the owner joined first"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replies_quote_the_messages_they_answer() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let first = a.send(&chat(&a), "who's up for a match tonight?").unwrap();
+    let second = a.send(&chat(&a), "bring snacks").unwrap();
+    until("kei has both", || {
+        b.messages(&chat(&b), None, 50).unwrap().messages.len() >= 2
+    })
+    .await;
+
+    // One reply can answer several messages, each only once.
+    let ids = vec![first.id.clone(), second.id.clone(), first.id.clone()];
+    let reply = b.send_reply(&chat(&b), "me, and yes", &ids).unwrap();
+    assert_eq!(reply.replies.len(), 2);
+    assert_eq!(reply.replies[0].author.as_ref().unwrap().name, "ana");
+    assert_eq!(reply.replies[0].text, "who's up for a match tonight?");
+
+    until("ana sees the reply with its quotes", || {
+        a.messages(&chat(&a), None, 50)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| {
+                m.text == "me, and yes"
+                    && m.replies.len() == 2
+                    && m.replies[1].text == "bring snacks"
+            })
+    })
+    .await;
+
+    // Too many, or a message that doesn't exist here, is refused.
+    let many: Vec<String> = (0..6).map(|i| format!("{i:064}")).collect();
+    assert!(b.send_reply(&chat(&b), "x", &many).is_err());
+    assert!(
+        b.send_reply(&chat(&b), "x", &[format!("{:064}", 7)])
+            .is_err()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mentions_are_found_by_name() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let sent = b.send(&chat(&b), "@ANA look at this").unwrap();
+    assert!(!sent.mentions_me, "kei didn't mention kei");
+    assert_eq!(sent.mentions.len(), 1);
+    b.send(&chat(&b), "@anabel isn't ana, and neither is email@ana")
+        .unwrap();
+    until("ana got both", || {
+        a.messages(&chat(&a), None, 50).unwrap().messages.len() >= 2
+    })
+    .await;
+    let got = a.messages(&chat(&a), None, 50).unwrap().messages;
+    let look = got.iter().find(|m| m.text.starts_with("@ANA")).unwrap();
+    assert!(look.mentions_me);
+    let other = got.iter().find(|m| m.text.starts_with("@anabel")).unwrap();
+    assert!(!other.mentions_me);
 }

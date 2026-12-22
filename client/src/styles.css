@@ -1185,3 +1185,191 @@ textarea.invite-code {
   color: var(--signal);
 }
 
+
+/* --- replies and mentions ----------------------------------------------------- */
+
+.row {
+  position: relative;
+}
+
+.reply-button {
+  position: absolute;
+  top: -10px;
+  right: 24px;
+  padding: 1px 8px;
+  font-size: 12px;
+  color: var(--dim);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.row:hover .reply-button,
+.reply-button:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.reply-button:hover {
+  color: var(--phosphor);
+  border-color: var(--faint);
+}
+
+/* A quoted message above the text, like a thin line pointing up to it. */
+.quote {
+  display: block;
+  width: 100%;
+  max-width: 64ch;
+  margin: 0 0 2px;
+  padding: 0 0 0 10px;
+  border: none;
+  border-left: 2px solid var(--line);
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.quote:hover {
+  border-left-color: var(--signal);
+  color: var(--phosphor);
+}
+
+.quote.missing {
+  cursor: default;
+  font-style: italic;
+  color: var(--faint);
+}
+
+.quote-author {
+  color: var(--signal);
+}
+
+.mention {
+  color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 12%, transparent);
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.mention.you {
+  background: color-mix(in srgb, var(--signal) 26%, transparent);
+}
+
+.row.mentions-me {
+  background: color-mix(in srgb, var(--signal) 7%, transparent);
+  box-shadow: inset 2px 0 0 var(--signal);
+}
+
+.row.flash {
+  animation: flash 1.4s ease-out;
+}
+
+@keyframes flash {
+  from {
+    background: color-mix(in srgb, var(--signal) 28%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row.flash {
+    animation: none;
+    outline: 1px solid var(--signal);
+  }
+}
+
+/* Above the composer: what you're replying to, and @name suggestions. */
+.composer-box {
+  position: relative;
+}
+
+.replying {
+  list-style: none;
+  margin: 0 24px;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-bottom: none;
+  background: var(--panel);
+  display: grid;
+  gap: 2px;
+  font-size: 12.5px;
+}
+
+.replying li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.replying-label {
+  color: var(--faint);
+  flex: none;
+}
+
+.replying .quote-author {
+  flex: none;
+}
+
+.replying .quote-text {
+  flex: 1;
+  min-width: 0;
+  color: var(--dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.replying-remove {
+  flex: none;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  color: var(--faint);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.replying-remove:hover {
+  color: var(--blood-soft);
+}
+
+.mention-list {
+  position: absolute;
+  bottom: 100%;
+  left: 24px;
+  z-index: 20;
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 4px 0;
+  min-width: 180px;
+  max-width: 320px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--void) 60%, transparent);
+}
+
+.mention-list button {
+  display: block;
+  width: 100%;
+  padding: 4px 12px;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: var(--phosphor);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-list [aria-selected="true"] button {
+  background: var(--hover-tint);
+  color: var(--signal);
+}

@@ -41,7 +41,24 @@ export interface Message {
   /** Lines the app prints itself (command output). Never sent. */
   system?: boolean;
   files: FileView[];
+  /** The messages this one replies to. */
+  replies?: ReplyView[];
+  /** Keys of the members mentioned with @name. */
+  mentions?: string[];
+  mentions_me?: boolean;
 }
+
+/** A message being replied to, as a short quote. */
+export interface ReplyView {
+  id: string;
+  /** Null when the original isn't here (deleted, or not arrived yet). */
+  author: Author | null;
+  text: string;
+  files: number;
+}
+
+/** A message can reply to this many others at once. */
+export const MAX_REPLIES = 5;
 
 export type FileState = "ready" | "downloading" | "waiting" | "remote";
 

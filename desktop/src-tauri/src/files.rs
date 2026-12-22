@@ -54,6 +54,7 @@ pub async fn send_files(
     channel: String,
     text: String,
     paths: Vec<String>,
+    replies: Option<Vec<String>>,
 ) -> Res<MessageView> {
     node(&state)
         .await
@@ -61,6 +62,7 @@ pub async fn send_files(
             &channel,
             &text,
             paths.into_iter().map(PathBuf::from).collect(),
+            &replies.unwrap_or_default(),
         )
         .await
         .map_err(|e| e.to_string())
@@ -82,9 +84,15 @@ pub async fn send_bytes(state: State<'_, AppState>, request: Request<'_>) -> Res
         return Err("Expected the file's bytes.".into());
     };
     let (channel, text, name) = (header("x-channel"), header("x-text"), header("x-name"));
+    // Ids of the messages replied to, comma-separated.
+    let replies: Vec<String> = header("x-replies")
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(String::from)
+        .collect();
     node(&state)
         .await
-        .send_bytes(&channel, &text, &name, bytes)
+        .send_bytes(&channel, &text, &name, bytes, &replies)
         .map_err(|e| e.to_string())
 }
 
@@ -157,12 +165,12 @@ pub async fn paste_clipboard(
     let node = node(&state).await;
     let sent = match clip {
         Clip::Files(paths) => {
-            node.send_files(&channel, "", paths.into_iter().take(10).collect())
+            node.send_files(&channel, "", paths.into_iter().take(10).collect(), &[])
                 .await
         }
         Clip::Picture(png) => {
             let name = format!("pasted-{}.png", wired_core::now_ms());
-            node.send_bytes(&channel, "", &name, &png)
+            node.send_bytes(&channel, "", &name, &png, &[])
         }
         Clip::Nothing => return Ok(None),
     };

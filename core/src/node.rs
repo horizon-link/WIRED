@@ -33,8 +33,8 @@ use tokio::{
 
 use crate::{
     event::{
-        Body, Event, FORMAT_VERSION, MAX_NAME_CHARS, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex,
-        parse_key,
+        Body, Event, FORMAT_VERSION, MAX_MENTIONS, MAX_NAME_CHARS, MAX_REPLIES, MAX_TEXT_CHARS,
+        Payload, SignedEvent, key_hex, parse_key,
     },
     files::{
         self, ALPN_FILES, AUTO_DOWNLOAD, COPY_LIMIT, Fetched, FileRef, FileStore,
@@ -109,6 +109,24 @@ pub struct MessageView {
     pub late: bool,
     pub mine: bool,
     pub files: Vec<FileView>,
+    /// The messages this one replies to, oldest first.
+    pub replies: Vec<ReplyView>,
+    /// Keys of the members mentioned with @name.
+    pub mentions: Vec<String>,
+    /// You're one of them.
+    pub mentions_me: bool,
+}
+
+/// A message being replied to, as a short quote.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ReplyView {
+    pub id: String,
+    /// None when the message isn't here: deleted, or not arrived yet.
+    pub author: Option<Author>,
+    /// The start of its text, on one line.
+    pub text: String,
+    /// How many files it had.
+    pub files: usize,
 }
 
 /// A file attached to a message, and whether this computer has it.
@@ -827,7 +845,17 @@ impl Node {
     }
 
     pub fn send(&self, channel: &str, text: &str) -> anyhow::Result<MessageView> {
-        self.send_with(channel, text, Vec::new())
+        self.send_with(channel, text, Vec::new(), &[])
+    }
+
+    /// Sends a message replying to up to [`MAX_REPLIES`] others in the same channel.
+    pub fn send_reply(
+        &self,
+        channel: &str,
+        text: &str,
+        replies: &[String],
+    ) -> anyhow::Result<MessageView> {
+        self.send_with(channel, text, Vec::new(), replies)
     }
 
     /// Sends a message with files from this computer. Big files aren't copied:
@@ -838,6 +866,7 @@ impl Node {
         channel: &str,
         text: &str,
         paths: Vec<std::path::PathBuf>,
+        replies: &[String],
     ) -> anyhow::Result<MessageView> {
         if paths.is_empty() || paths.len() > MAX_FILES_PER_MESSAGE {
             bail!("Send between 1 and {MAX_FILES_PER_MESSAGE} files at a time.");
@@ -874,7 +903,7 @@ impl Node {
             }
             refs.push(file);
         }
-        self.send_with(channel, text, refs)
+        self.send_with(channel, text, refs, replies)
     }
 
     /// Sends a message with a file the app has in memory (pasted or dropped).
@@ -884,6 +913,7 @@ impl Node {
         text: &str,
         name: &str,
         bytes: &[u8],
+        replies: &[String],
     ) -> anyhow::Result<MessageView> {
         let hash = self.0.files.put_bytes(bytes)?;
         let name = files::clean_file_name(name);
@@ -893,7 +923,7 @@ impl Node {
             name,
             size: bytes.len() as u64,
         };
-        self.send_with(channel, text, vec![file])
+        self.send_with(channel, text, vec![file], replies)
     }
 
     fn send_with(
@@ -901,6 +931,7 @@ impl Node {
         channel: &str,
         text: &str,
         attached: Vec<FileRef>,
+        replies: &[String],
     ) -> anyhow::Result<MessageView> {
         let text = text.trim();
         if text.is_empty() && attached.is_empty() {
@@ -912,6 +943,27 @@ impl Node {
         if !self.channels().iter().any(|c| c.id == channel) {
             bail!("Unknown channel.");
         }
+        let mut unique: Vec<String> = Vec::new();
+        for id in replies {
+            if !unique.contains(id) {
+                unique.push(id.clone());
+            }
+        }
+        if unique.len() > MAX_REPLIES {
+            bail!("You can reply to at most {MAX_REPLIES} messages at once.");
+        }
+        for id in &unique {
+            let found = self.0.store.message(id)?;
+            let same_channel =
+                found.is_some_and(|row| row.event.payload.body.channel() == Some(channel));
+            if !same_channel {
+                bail!("One of the messages you're replying to isn't in this channel anymore.");
+            }
+        }
+        let mentions = {
+            let state = self.0.state.lock().unwrap();
+            mentioned(text, &state.members, &self.0.me)
+        };
         for file in &attached {
             self.0.remember_file(file, &self.0.me);
         }
@@ -919,6 +971,8 @@ impl Node {
             channel: channel.into(),
             text: text.into(),
             files: attached,
+            replies: unique,
+            mentions,
         })?;
         let now = now_ms();
         self.0
@@ -1599,12 +1653,62 @@ impl Inner {
             channel,
             text,
             files: attached,
+            replies,
+            mentions,
         } = &p.body
         else {
             return None;
         };
+        // Looked up before taking the state lock.
+        let quoted: Vec<(String, Option<StoredEvent>)> = replies
+            .iter()
+            .take(MAX_REPLIES)
+            .map(|id| (id.clone(), self.store.message(id).ok().flatten()))
+            .collect();
         let state = self.state.lock().unwrap();
         let name = state.members.get(&p.author)?.clone();
+        let replies = quoted
+            .into_iter()
+            .map(|(id, row)| {
+                let found = row.and_then(|row| {
+                    let q = &row.event.payload;
+                    match &q.body {
+                        Body::Message {
+                            channel: c,
+                            text,
+                            files,
+                            ..
+                        } if c == channel => {
+                            let author = Author {
+                                id: q.author.clone(),
+                                name: state.members.get(&q.author)?.clone(),
+                            };
+                            Some((author, quote(text), files.len()))
+                        }
+                        _ => None,
+                    }
+                });
+                match found {
+                    Some((author, text, files)) => ReplyView {
+                        id,
+                        author: Some(author),
+                        text,
+                        files,
+                    },
+                    None => ReplyView {
+                        id,
+                        author: None,
+                        text: String::new(),
+                        files: 0,
+                    },
+                }
+            })
+            .collect();
+        let mentions: Vec<String> = mentions
+            .iter()
+            .filter(|m| state.members.contains_key(*m))
+            .cloned()
+            .collect();
         Some(MessageView {
             id: row.event.id.clone(),
             channel: channel.clone(),
@@ -1618,6 +1722,9 @@ impl Inner {
             late: p.author != self.me && row.received_at - p.ts > LATE_AFTER_MS,
             mine: p.author == self.me,
             files: attached.iter().map(|f| self.file_view(f)).collect(),
+            replies,
+            mentions_me: mentions.contains(&self.me),
+            mentions,
         })
     }
 
@@ -2078,4 +2185,45 @@ impl Inner {
         conn.close(0u32.into(), b"bye");
         result
     }
+}
+
+/// The start of a message's text on one line, for reply quotes.
+fn quote(text: &str) -> String {
+    const QUOTE_CHARS: usize = 120;
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() > QUOTE_CHARS {
+        let cut: String = one_line.chars().take(QUOTE_CHARS).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        one_line
+    }
+}
+
+/// Members named with @name in `text` (not `me`). A name counts when it's
+/// followed by a space, punctuation or the end, so "@ana" doesn't match
+/// "@anabel". Case doesn't matter.
+fn mentioned(text: &str, members: &BTreeMap<String, String>, me: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let mut found = Vec::new();
+    for (key, name) in members {
+        if key == me || name.is_empty() {
+            continue;
+        }
+        let needle = format!("@{}", name.to_lowercase());
+        let hit = lower.match_indices(&needle).any(|(at, _)| {
+            let before_ok = lower[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric());
+            let after_ok = lower[at + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            before_ok && after_ok
+        });
+        if hit && found.len() < MAX_MENTIONS {
+            found.push(key.clone());
+        }
+    }
+    found
 }

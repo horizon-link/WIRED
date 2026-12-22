@@ -32,7 +32,8 @@ export interface Bridge {
   /** Erases the whole group for everyone. Owner only. */
   deleteGroup(): Promise<void>;
   messages(channel: string, before?: { ts: number; id: string }, limit?: number): Promise<MessagePage>;
-  send(channel: string, text: string): Promise<Message>;
+  /** `replies`: ids of up to 5 messages in the same channel. */
+  send(channel: string, text: string, replies?: string[]): Promise<Message>;
   members(): Promise<Member[]>;
   markRead(channel: string): Promise<void>;
   unread(): Promise<Record<string, number>>;
@@ -52,9 +53,9 @@ export interface Bridge {
   // --- files
   /** The system file picker. Empty if cancelled. */
   pickFiles(): Promise<string[]>;
-  sendFiles(channel: string, text: string, paths: string[]): Promise<Message>;
+  sendFiles(channel: string, text: string, paths: string[], replies?: string[]): Promise<Message>;
   /** A pasted or dropped file, sent from memory. */
-  sendBytes(channel: string, text: string, name: string, bytes: Uint8Array): Promise<Message>;
+  sendBytes(channel: string, text: string, name: string, bytes: Uint8Array, replies?: string[]): Promise<Message>;
   /** Sends copied files or a copied picture. Null if the clipboard has neither. */
   pasteClipboard(channel: string): Promise<Message | null>;
   download(hash: string): Promise<void>;
@@ -122,7 +123,7 @@ async function tauriBridge(): Promise<Bridge> {
     deleteGroup: () => invoke("delete_group"),
     messages: (channel, before, limit) =>
       invoke("messages", { channel, beforeTs: before?.ts ?? null, beforeId: before?.id ?? null, limit: limit ?? 50 }),
-    send: (channel, text) => invoke("send", { channel, text }),
+    send: (channel, text, replies) => invoke("send", { channel, text, replies: replies ?? [] }),
     members: () => invoke("members"),
     markRead: (channel) => invoke("mark_read", { channel }),
     unread: () => invoke("unread"),
@@ -137,13 +138,15 @@ async function tauriBridge(): Promise<Bridge> {
     saveAppearance: (json) => invoke("save_appearance", { json }),
     setZoom: (scale) => invoke("set_zoom", { scale }),
     pickFiles: () => invoke("pick_files"),
-    sendFiles: (channel, text, paths) => invoke("send_files", { channel, text, paths }),
-    sendBytes: (channel, text, name, bytes) =>
+    sendFiles: (channel, text, paths, replies) =>
+      invoke("send_files", { channel, text, paths, replies: replies ?? [] }),
+    sendBytes: (channel, text, name, bytes, replies) =>
       invoke("send_bytes", bytes, {
         headers: {
           "x-channel": encodeURIComponent(channel),
           "x-text": encodeURIComponent(text),
           "x-name": encodeURIComponent(name),
+          "x-replies": encodeURIComponent((replies ?? []).join(",")),
         },
       }),
     pasteClipboard: (channel) => invoke("paste_clipboard", { channel }),
