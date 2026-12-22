@@ -54,7 +54,7 @@ async fn pair(a_dir: &TempDir, b_dir: &TempDir) -> (Node, Node) {
     let b = open(b_dir.path()).await;
     assert_eq!(b.join(&invite, "kei").unwrap(), "friends");
     until("b finishes joining", || {
-        b.status().group.is_some() && !b.channels().is_empty()
+        b.status().group.is_some() && !b.channels().is_empty() && b.members().iter().any(|m| m.me)
     })
     .await;
     until("a sees b", || {
