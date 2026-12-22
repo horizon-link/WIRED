@@ -55,10 +55,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
+          cache-on-failure: true
       - uses: ilammy/msvc-dev-cmd@v1
       - run: python -m pip install meson ninja
       # Echo cancellation. If WebRTC doesn't build, the release still goes out
       # with noise suppression only (RNNoise).
+      - name: Restore the WebRTC build
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            target-webrtc/libs
+            target-webrtc/install
+            target-webrtc/src
+          key: webrtc-2.1-${{ runner.os }}-${{ hashFiles('scripts/build-webrtc-windows.ps1') }}
       - name: Build WebRTC audio processing
         id: webrtc
         continue-on-error: true

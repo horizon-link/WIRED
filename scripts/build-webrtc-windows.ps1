@@ -31,40 +31,48 @@ $crate = Get-ChildItem (Join-Path $cargoHome "registry\src\*\webrtc-audio-proces
 if (-not $crate) { throw "webrtc-audio-processing-sys wasn't downloaded" }
 Write-Host "Using $($crate.FullName)"
 
-Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $work, $libs | Out-Null
-Copy-Item (Join-Path $crate.FullName "webrtc-audio-processing") $src -Recurse
+# A previous run's result (restored by the workflow's cache) is reused.
+$cached = (Test-Path (Join-Path $libs "webrtc-audio-processing-2.lib")) -and
+    (Test-Path (Join-Path $prefix "include")) -and
+    (Test-Path (Join-Path $src "subprojects"))
+if ($cached) {
+    Write-Host "Reusing the WebRTC build from the cache."
+} else {
+    Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $work, $libs | Out-Null
+    Copy-Item (Join-Path $crate.FullName "webrtc-audio-processing") $src -Recurse
 
-# Static, with the same C runtime Rust uses (/MD). Abseil comes along as a
-# meson subproject. C++20: some WebRTC files use C++20 initializers, which
-# GCC and Clang accept in C++17 mode but Visual Studio doesn't.
-meson setup $build $src --buildtype=release --default-library=static -Db_vscrt=md -Dcpp_std=c++20 --prefix=$prefix
-Check "meson setup"
-# Keep the output, so the real compiler errors can be shown on failure.
-$log = Join-Path $work "compile.log"
-# -k0: keep going after an error, so one run shows every file that fails.
-meson compile -C $build --ninja-args=-k0 2>&1 | Tee-Object -FilePath $log
-if ($LASTEXITCODE -ne 0) {
-    $errors = Select-String -Path $log -Pattern "error C|fatal error|FAILED:" | Select-Object -First 60
-    Write-Host "----- compiler errors -----"
-    $errors | ForEach-Object { Write-Host $_.Line }
-    # The first few also show on the run's summary page.
-    $errors | Select-Object -First 5 | ForEach-Object { Write-Host "::error::$($_.Line)" }
-    throw "meson compile failed (exit code $LASTEXITCODE)"
-}
-meson install -C $build
-Check "meson install"
+    # Static, with the same C runtime Rust uses (/MD). Abseil comes along as a
+    # meson subproject. C++20: some WebRTC files use C++20 initializers, which
+    # GCC and Clang accept in C++17 mode but Visual Studio doesn't.
+    meson setup $build $src --buildtype=release --default-library=static -Db_vscrt=md -Dcpp_std=c++20 --prefix=$prefix
+    Check "meson setup"
+    # Keep the output, so the real compiler errors can be shown on failure.
+    $log = Join-Path $work "compile.log"
+    # -k0: keep going after an error, so one run shows every file that fails.
+    meson compile -C $build --ninja-args=-k0 2>&1 | Tee-Object -FilePath $log
+    if ($LASTEXITCODE -ne 0) {
+        $errors = Select-String -Path $log -Pattern "error C|fatal error|FAILED:" | Select-Object -First 60
+        Write-Host "----- compiler errors -----"
+        $errors | ForEach-Object { Write-Host $_.Line }
+        # The first few also show on the run's summary page.
+        $errors | Select-Object -First 5 | ForEach-Object { Write-Host "::error::$($_.Line)" }
+        throw "meson compile failed (exit code $LASTEXITCODE)"
+    }
+    meson install -C $build
+    Check "meson install"
 
-# meson names static libraries libNAME.a even on Windows. Copy each as
-# NAME.lib, the name the Visual Studio linker looks for.
-$found = Get-ChildItem $build -Recurse -Include "*.a", "*.lib" -File |
-    Where-Object { $_.FullName -notmatch "\\(test|tests|testing)\\" }
-foreach ($lib in $found) {
-    $name = $lib.BaseName -replace "^lib", ""
-    Copy-Item $lib.FullName (Join-Path $libs "$name.lib") -Force
-}
-if (-not (Test-Path (Join-Path $libs "webrtc-audio-processing-2.lib"))) {
-    throw "The WebRTC library wasn't built"
+    # meson names static libraries libNAME.a even on Windows. Copy each as
+    # NAME.lib, the name the Visual Studio linker looks for.
+    $found = Get-ChildItem $build -Recurse -Include "*.a", "*.lib" -File |
+        Where-Object { $_.FullName -notmatch "\\(test|tests|testing)\\" }
+    foreach ($lib in $found) {
+        $name = $lib.BaseName -replace "^lib", ""
+        Copy-Item $lib.FullName (Join-Path $libs "$name.lib") -Force
+    }
+    if (-not (Test-Path (Join-Path $libs "webrtc-audio-processing-2.lib"))) {
+        throw "The WebRTC library wasn't built"
+    }
 }
 Write-Host "Libraries:"; Get-ChildItem $libs | ForEach-Object { Write-Host "  $($_.Name)" }
 

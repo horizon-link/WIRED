@@ -23,16 +23,58 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
+          # Keep what compiled even when a later step fails, so the next
+          # run doesn't start from zero.
+          cache-on-failure: true
       - uses: ilammy/msvc-dev-cmd@v1
       - run: python -m pip install meson ninja
+      # WebRTC only changes with the script (or the crate's version, in the key).
+      - name: Restore the WebRTC build
+        id: webrtc-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            target-webrtc/libs
+            target-webrtc/install
+            target-webrtc/src
+          key: webrtc-2.1-${{ runner.os }}-${{ hashFiles('scripts/build-webrtc-windows.ps1') }}
       - name: Build WebRTC audio processing
         shell: pwsh
         run: ./scripts/build-webrtc-windows.ps1
-      - name: Build and test with echo cancellation
+      - name: Save the WebRTC build
+        if: steps.webrtc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: |
+            target-webrtc/libs
+            target-webrtc/install
+            target-webrtc/src
+          key: ${{ steps.webrtc-cache.outputs.cache-primary-key }}
+      - name: Build with echo cancellation
         working-directory: desktop/src-tauri
+        run: cargo build --release --locked
+      # Every DLL the app needs must come with Windows (or the installer).
+      - name: DLLs the app needs
+        working-directory: desktop/src-tauri
+        shell: pwsh
+        run: dumpbin /nologo /dependents target\release\wired-desktop.exe
+      - name: Test with echo cancellation
+        id: tests
+        continue-on-error: true
+        working-directory: desktop/src-tauri
+        # Release mode reuses what the build above compiled.
+        run: cargo test --release --locked -- voice
+      - name: DLLs the tests need
+        if: steps.tests.outcome == 'failure'
+        working-directory: desktop/src-tauri
+        shell: pwsh
         run: |
-          cargo build --release --locked
-          cargo test --locked voice::
+          Get-ChildItem target\release -Recurse -Filter "wired_desktop-*.exe" |
+            Sort-Object LastWriteTime | Select-Object -Last 1 |
+            ForEach-Object { Write-Host $_.FullName; dumpbin /nologo /dependents $_.FullName }
       - name: Build without it (the fallback)
         working-directory: desktop/src-tauri
         run: cargo build --release --locked --no-default-features
+      - name: Report the tests
+        if: steps.tests.outcome == 'failure'
+        run: exit 1
