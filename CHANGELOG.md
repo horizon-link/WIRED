@@ -5,6 +5,10 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Fixed
+
+- Choosing a profile picture said every picture couldn't be read.
+
 ## [0.9.1] - 2026-12-22
 
 ### Changed
