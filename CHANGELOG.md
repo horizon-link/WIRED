@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Added
 
 - Reply to messages: hover a message and press Reply. One message can answer up to 5 others, and each one can be taken off before sending. Click a quote to jump to the original.
