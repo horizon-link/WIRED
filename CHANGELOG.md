@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-22
+
 ### Changed
 
 - After choosing a profile picture, drag and zoom to pick the part of it to show.
