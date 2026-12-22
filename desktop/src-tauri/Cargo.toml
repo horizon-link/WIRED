@@ -48,6 +48,10 @@ wired-core = { path = "../../core" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
 
+[target.'cfg(windows)'.dependencies]
+# A plain Windows message box when WIRED can't open its window.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation"] }
+
 [features]
 default = ["echo"]
 echo = ["dep:webrtc-audio-processing"]

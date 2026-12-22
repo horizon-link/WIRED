@@ -1155,8 +1155,7 @@ textarea.invite-code {
   opacity: 0.4;
 }
 
-.channel-edit,
-.member-action {
+.channel-edit {
   background: none;
   border: none;
   padding: 2px 4px;
@@ -1178,26 +1177,11 @@ textarea.invite-code {
 }
 
 .channel-item:hover .channel-edit,
-.channel-edit:focus-visible,
-.member:hover .member-action,
-.member-action:focus-visible {
+.channel-edit:focus-visible {
   opacity: 1;
 }
 
-.channel-edit:hover,
-.member-action:hover {
+.channel-edit:hover {
   color: var(--signal);
 }
 
-.member {
-  position: relative;
-}
-
-.member-action {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  background: var(--panel);
-  white-space: nowrap;
-}

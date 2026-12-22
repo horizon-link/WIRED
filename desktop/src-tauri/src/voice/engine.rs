@@ -4,7 +4,7 @@
 //! the speakers.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -41,6 +41,8 @@ pub struct Live {
     pub speech_check: bool,
     pub sensitivity: Option<f32>,
     pub volumes: HashMap<String, f32>,
+    /// People you muted for yourself.
+    pub muted_people: HashSet<String>,
     pub muted: bool,
     pub deafened: bool,
 }
@@ -221,6 +223,7 @@ fn run(
                 || l.speech_check != settings.speech_check
                 || l.sensitivity != settings.sensitivity
                 || l.volumes != settings.volumes
+                || l.muted_people != settings.muted_people
                 || l.muted != settings.muted
                 || l.deafened != settings.deafened)
         {
@@ -265,7 +268,7 @@ fn run(
             if half == 0 {
                 friend.has_audio = friend.jitter.pull(&mut friend.decoded);
             }
-            if friend.has_audio && !settings.deafened {
+            if friend.has_audio && !settings.deafened && !settings.muted_people.contains(id) {
                 let volume = settings.volumes.get(id).copied().unwrap_or(1.0);
                 mix_into(
                     &mut play,
@@ -400,6 +403,7 @@ mod tests {
             speech_check: true,
             sensitivity: None,
             volumes: HashMap::new(),
+            muted_people: HashSet::new(),
             muted: false,
             deafened: false,
         }

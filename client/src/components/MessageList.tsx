@@ -4,6 +4,7 @@ import { buildStream, firstLink, formatTime, splitCode, splitLinks } from "../li
 import { Attachment, CodeBlock } from "./Attachment";
 import { LinkCard } from "./LinkCard";
 import type { Message } from "../types";
+import { useOpenPerson } from "../lib/context";
 
 interface Props {
   channelId: string;
@@ -52,6 +53,7 @@ export const Body = memo(function Body({ text }: { text: string }) {
 
 export function MessageRow({ message, head }: { message: Message; head: boolean }) {
   const classes = ["row", head && "head", message.system && "system", message.mine && "self"].filter(Boolean).join(" ");
+  const openPerson = useOpenPerson();
   const written = new Date(message.ts).toLocaleString();
   const link = message.system ? null : firstLink(message.text.replace(/```[\s\S]*?```/g, ""));
   return (
@@ -65,7 +67,13 @@ export function MessageRow({ message, head }: { message: Message; head: boolean 
         </span>
       )}
       {/* Every row carries the name; the message style decides when it shows. */}
-      <span className="author">{message.system ? "*" : message.author.name}</span>
+      {message.system ? (
+        <span className="author">*</span>
+      ) : (
+        <button type="button" className="author" onClick={(e) => openPerson(message.author.id, e.currentTarget)}>
+          {message.author.name}
+        </button>
+      )}
       <div className="text">
         <Body text={message.text} />
         {message.late && (

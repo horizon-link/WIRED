@@ -91,6 +91,8 @@ export interface Bridge {
   setVoiceSettings(settings: VoiceSettings): Promise<void>;
   /** 1 is normal, 0 silent, 2 twice as loud. */
   voiceSetVolume(member: string, volume: number): Promise<void>;
+  /** Stop hearing someone, on this computer only. */
+  voiceMutePerson(member: string, muted: boolean): Promise<void>;
   /** Settings → Voice: listen to the mic (and play it back with `hear`). */
   micTest(on: boolean, hear: boolean): Promise<void>;
   onVoiceLevels(handler: (levels: VoiceLevels) => void): Promise<() => void>;
@@ -174,6 +176,7 @@ async function tauriBridge(): Promise<Bridge> {
     voiceSettings: () => invoke("voice_settings"),
     setVoiceSettings: (settings) => invoke("set_voice_settings", { settings }),
     voiceSetVolume: (member, volume) => invoke("voice_set_volume", { member, volume }),
+    voiceMutePerson: (member, muted) => invoke("voice_mute_person", { member, muted }),
     micTest: (on, hear) => invoke("mic_test", { on, hear }),
     onVoiceLevels: (handler) => listen<VoiceLevels>("wired-voice-levels", (e) => handler(e.payload)),
   };

@@ -1,9 +1,11 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { avatarHue, initials } from "../lib/appearance";
 import type { Channel, VoiceLevels, VoiceMember, VoiceState } from "../types";
 import { HeadphonesIcon, LeaveIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
 import { Wires } from "./Wires";
+import { useOpenPerson } from "../lib/context";
+import { MutedForMe } from "./PersonCard";
 
 interface Props {
   bridge: Bridge;
@@ -11,23 +13,18 @@ interface Props {
   voice: VoiceState;
   levels: VoiceLevels | null;
   channels: Channel[];
+  volumes: Record<string, number>;
+  mutedPeople: string[];
+  onVolume: (member: string, volume: number) => void;
   onError: (text: string) => void;
 }
 
 /** The call screen: who's in the voice channel, who's talking, and the controls. */
-export function VoiceRoom({ bridge, channel, voice, levels, channels, onError }: Props) {
+export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, mutedPeople, onVolume, onError }: Props) {
   const here = voice.members.filter((m) => m.channel === channel.id);
   const joined = voice.channel === channel.id;
   const elsewhere = voice.channel && !joined ? channels.find((c) => c.id === voice.channel) : null;
-  const [volumes, setVolumes] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    bridge
-      .voiceSettings()
-      .then((s) => setVolumes(s.volumes))
-      .catch(() => undefined);
-  }, [bridge]);
 
   async function join() {
     setBusy(true);
@@ -38,11 +35,6 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, onError }:
     } finally {
       setBusy(false);
     }
-  }
-
-  function setVolume(member: string, volume: number) {
-    setVolumes((v) => ({ ...v, [member]: volume }));
-    bridge.voiceSetVolume(member, volume).catch(() => undefined);
   }
 
   return (
@@ -73,8 +65,9 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, onError }:
             member={m}
             talking={m.me ? !!levels?.talking : !!levels?.speaking.includes(m.id)}
             volume={volumes[m.id] ?? 1}
-            canAdjust={joined && !m.me}
-            onVolume={(v) => setVolume(m.id, v)}
+            mutedForMe={mutedPeople.includes(m.id)}
+            canAdjust={joined && !m.me && !mutedPeople.includes(m.id)}
+            onVolume={(v) => onVolume(m.id, v)}
           />
         ))}
       </ul>
@@ -96,21 +89,31 @@ function Tile({
   member,
   talking,
   volume,
+  mutedForMe,
   canAdjust,
   onVolume,
 }: {
   member: VoiceMember;
   talking: boolean;
   volume: number;
+  mutedForMe: boolean;
   canAdjust: boolean;
   onVolume: (v: number) => void;
 }) {
   const state = member.deafened ? "deafened" : member.muted ? "muted" : null;
+  const openPerson = useOpenPerson();
   return (
-    <li className={`voice-tile${talking && !member.muted ? " talking" : ""}`}>
-      <span className="voice-avatar" style={{ "--hue": avatarHue(member.id) } as CSSProperties}>
+    <li className={`voice-tile${talking && !member.muted && !mutedForMe ? " talking" : ""}`}>
+      <button
+        type="button"
+        className="voice-avatar"
+        style={{ "--hue": avatarHue(member.id) } as CSSProperties}
+        onClick={(e) => openPerson(member.id, e.currentTarget)}
+        aria-label={member.name}
+      >
         {initials(member.name)}
-      </span>
+      </button>
+      {mutedForMe && <MutedForMe size={14} />}
       <span className="voice-name">
         {member.name}
         {member.me && <span className="muted"> (you)</span>}

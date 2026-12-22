@@ -5,7 +5,8 @@ import { initialState, reducer } from "../state";
 import type { Channel, Member, Message, Status, UpdateInfo, VoiceLevels, VoiceState } from "../types";
 import { avatarHue, initials } from "../lib/appearance";
 import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, RenameDialog } from "./AdminDialogs";
-import { BridgeContext, useAppearance } from "../lib/context";
+import { BridgeContext, PersonContext, useAppearance } from "../lib/context";
+import { MutedForMe, PersonCard } from "./PersonCard";
 import { Composer } from "./Composer";
 import { Wires } from "./Wires";
 import { MessageList } from "./MessageList";
@@ -36,6 +37,14 @@ export function Shell({ bridge, status }: Props) {
   const rail = useRef<HTMLElement>(null);
   const [voice, setVoice] = useState<VoiceState>(NO_VOICE);
   const [levels, setLevels] = useState<VoiceLevels | null>(null);
+  // Your own choices about other people: volume and mute, saved on this computer.
+  const [volumes, setVolumes] = useState<Record<string, number>>({});
+  const [mutedPeople, setMutedPeople] = useState<string[]>([]);
+  const [person, setPerson] = useState<{ id: string; anchor: HTMLElement } | null>(null);
+  const openPerson = useCallback((id: string, anchor: HTMLElement) => {
+    setPerson((open) => (open?.id === id && open.anchor === anchor ? null : { id, anchor }));
+  }, []);
+  const closePerson = useCallback(() => setPerson(null), []);
   const live = useRef(state);
   live.current = state;
 
@@ -97,6 +106,26 @@ export function Shell({ bridge, status }: Props) {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [bridge, loadChannels, loadMembers, loadUnread, loadVoice, isActive, seen]);
+
+  useEffect(() => {
+    bridge
+      .voiceSettings()
+      .then((s) => {
+        setVolumes(s.volumes);
+        setMutedPeople(s.muted_people);
+      })
+      .catch(() => undefined);
+  }, [bridge]);
+
+  function setVolume(id: string, volume: number) {
+    setVolumes((v) => ({ ...v, [id]: volume }));
+    bridge.voiceSetVolume(id, volume).catch(() => undefined);
+  }
+
+  function setMuted(id: string, muted: boolean) {
+    setMutedPeople((list) => (muted ? [...list.filter((m) => m !== id), id] : list.filter((m) => m !== id)));
+    bridge.voiceMutePerson(id, muted).catch(() => undefined);
+  }
 
   useEffect(() => {
     const stop = bridge.onVoiceLevels(setLevels);
@@ -330,6 +359,7 @@ export function Shell({ bridge, status }: Props) {
   const onlineOthers = others.filter((m) => m.online);
   const lamp = onlineOthers.length > 0 ? "online" : "alone";
   const textChannels = state.channels.filter((c) => !c.voice);
+  const personMember = person ? (state.members.find((m) => m.id === person.id) ?? null) : null;
   const voiceChannels = state.channels.filter((c) => c.voice);
   const view = state.view;
   const voiceView = view?.kind === "voice" ? (state.channels.find((c) => c.id === view.id) ?? null) : null;
@@ -407,10 +437,13 @@ export function Shell({ bridge, status }: Props) {
               const talking = m.me ? !!levels?.talking : !!levels?.speaking.includes(m.id);
               return (
                 <li key={m.id} className={`voice-person${talking && !m.muted ? " talking" : ""}`}>
-                  <span className="voice-mini" style={{ "--hue": avatarHue(m.id) } as CSSProperties}>
-                    {initials(m.name)}
-                  </span>
-                  <span className="voice-person-name">{m.name}</span>
+                  <button type="button" className="voice-person-who" onClick={(e) => openPerson(m.id, e.currentTarget)}>
+                    <span className="voice-mini" style={{ "--hue": avatarHue(m.id) } as CSSProperties}>
+                      {initials(m.name)}
+                    </span>
+                    <span className="voice-person-name">{m.name}</span>
+                  </button>
+                  {mutedPeople.includes(m.id) && <MutedForMe />}
                   {m.deafened ? (
                     <span className="voice-state deafened" title="Deafened">
                       <HeadphonesIcon off size={12} />
@@ -433,217 +466,235 @@ export function Shell({ bridge, status }: Props) {
 
   return (
     <BridgeContext.Provider value={bridge}>
-      <div className="shell">
-        <nav className="rail" aria-label="Channels" ref={rail}>
-          <header className="rail-head">
-            <span className="brand small">WIRED</span>
-            <span
-              className={`lamp ${lamp}`}
-              title={lamp === "online" ? `Connected to ${onlineOthers.length} online` : "Nobody else is online"}
-            />
-          </header>
-          <p className="group-name">{status.group?.name}</p>
+      <PersonContext.Provider value={openPerson}>
+        <div className="shell">
+          <nav className="rail" aria-label="Channels" ref={rail}>
+            <header className="rail-head">
+              <span className="brand small">WIRED</span>
+              <span
+                className={`lamp ${lamp}`}
+                title={lamp === "online" ? `Connected to ${onlineOthers.length} online` : "Nobody else is online"}
+              />
+            </header>
+            <p className="group-name">{status.group?.name}</p>
 
-          {totalUnread > 0 && (
-            <button
-              type="button"
-              className={`channel away-link${state.view?.kind === "missed" ? " active" : ""}`}
-              onClick={() => dispatch({ type: "open-missed" })}
-            >
-              <span className="channel-name">While you were away</span>
-              <span className="badge">{totalUnread > 99 ? "99+" : totalUnread}</span>
-            </button>
-          )}
-
-          <div className={`channel-list${drag ? " reordering" : ""}`}>
-            <h2 className="rail-title">Channels</h2>
-            <ul className="channel-group">{textChannels.map((c) => channelItem(c, textChannels))}</ul>
-            {voiceChannels.length > 0 && (
-              <>
-                <h2 className="rail-title">Voice</h2>
-                <ul className="channel-group">{voiceChannels.map((c) => channelItem(c, voiceChannels))}</ul>
-              </>
-            )}
-          </div>
-
-          <div className="admin-actions">
-            <button type="button" className="ghost" onClick={() => setDialog("invite")}>
-              Invite someone
-            </button>
-            {canManage && (
-              <button type="button" className="ghost" onClick={() => setDialog("channel")}>
-                New channel
-              </button>
-            )}
-          </div>
-
-          {inVoice && (
-            <div className="voice-bar" role="status">
+            {totalUnread > 0 && (
               <button
                 type="button"
-                className="voice-bar-where"
-                onClick={() => dispatch({ type: "open-voice", channelId: inVoice.id })}
+                className={`channel away-link${state.view?.kind === "missed" ? " active" : ""}`}
+                onClick={() => dispatch({ type: "open-missed" })}
               >
-                <span className={`voice-bar-lamp${levels?.problem ? " problem" : ""}`} />
-                <span>
-                  <span className="voice-bar-title">{levels?.problem ? "No sound" : "Voice connected"}</span>
-                  <span className="voice-bar-channel">{inVoice.name}</span>
-                </span>
+                <span className="channel-name">While you were away</span>
+                <span className="badge">{totalUnread > 99 ? "99+" : totalUnread}</span>
               </button>
-              <VoiceButtons bridge={bridge} voice={voice} />
-            </div>
-          )}
+            )}
 
-          <footer className="me">
-            <button type="button" className="me-name" onClick={() => setDialog("rename")} title="Change your name">
-              {me?.name ?? status.name ?? "…"}
-            </button>
-            <button
-              type="button"
-              className={`icon-button${update?.available ? " on" : ""}`}
-              onClick={() => setDialog("settings")}
-              title={update?.available ? `Version ${update.latest} is available` : "Settings"}
-            >
-              Settings
-              {update?.available && <span className="update-dot" aria-label="update available" />}
-            </button>
-          </footer>
-        </nav>
-
-        <main
-          className={`room${dropping ? " dropping" : ""}`}
-          onDragOver={(e) => {
-            // In the desktop app the window handles file drops (above).
-            if (bridge.onFileDrop || !e.dataTransfer.types.includes("Files") || !active) return;
-            e.preventDefault();
-            setDropping(true);
-          }}
-          onDragLeave={(e) => {
-            if (e.currentTarget === e.target) setDropping(false);
-          }}
-          onDrop={(e) => {
-            if (bridge.onFileDrop || !e.dataTransfer.files.length) return;
-            e.preventDefault();
-            setDropping(false);
-            sendInMemory(Array.from(e.dataTransfer.files));
-          }}
-        >
-          {!voiceView && <RoomBackground />}
-          {dropping && <div className="drop-hint">Drop to send</div>}
-          {state.view?.kind === "missed" ? (
-            <Missed
-              bridge={bridge}
-              channels={state.channels}
-              unread={state.unread}
-              onOpen={(id) => dispatch({ type: "open", channelId: id })}
-            />
-          ) : voiceView ? (
-            <VoiceRoom
-              bridge={bridge}
-              channel={voiceView}
-              voice={voice}
-              levels={levels}
-              channels={state.channels}
-              onError={(text) => textChannels[0] && dispatch({ type: "system", channelId: textChannels[0].id, text })}
-            />
-          ) : active ? (
-            <>
-              <header className="room-head">
-                <h1>
-                  <span className="hash">#</span>
-                  {active.name}
-                </h1>
-              </header>
-
-              {onlineOthers.length === 0 && others.length > 0 && (
-                <div className="banner calm" role="status">
-                  Nobody's online. Your messages will go out when someone comes back.
-                </div>
+            <div className={`channel-list${drag ? " reordering" : ""}`}>
+              <h2 className="rail-title">Channels</h2>
+              <ul className="channel-group">{textChannels.map((c) => channelItem(c, textChannels))}</ul>
+              {voiceChannels.length > 0 && (
+                <>
+                  <h2 className="rail-title">Voice</h2>
+                  <ul className="channel-group">{voiceChannels.map((c) => channelItem(c, voiceChannels))}</ul>
+                </>
               )}
+            </div>
 
-              <MessageList
-                channelId={active.id}
-                channelName={active.name}
-                messages={state.messages[active.id] ?? []}
-                awayFrom={state.divider[active.id] ?? null}
-                hasMore={state.hasMore[active.id] ?? false}
-                loaded={state.loaded[active.id] ?? false}
-                loadingOlder={loadingOlder}
-                onLoadOlder={loadOlder}
-              />
+            <div className="admin-actions">
+              <button type="button" className="ghost" onClick={() => setDialog("invite")}>
+                Invite someone
+              </button>
+              {canManage && (
+                <button type="button" className="ghost" onClick={() => setDialog("channel")}>
+                  New channel
+                </button>
+              )}
+            </div>
 
-              <Composer
-                username={me?.name ?? "you"}
-                channelName={active.name}
-                disabled={false}
-                onSend={send}
-                onTyping={() => undefined}
-                onAttach={attach}
-                onPasteFiles={sendInMemory}
-                onPasteClipboard={pasteClipboard}
-              />
-              <div className="typing" />
-            </>
-          ) : (
-            <div className="room-empty">No channels yet.</div>
-          )}
-        </main>
+            {inVoice && (
+              <div className="voice-bar" role="status">
+                <button
+                  type="button"
+                  className="voice-bar-where"
+                  onClick={() => dispatch({ type: "open-voice", channelId: inVoice.id })}
+                >
+                  <span className={`voice-bar-lamp${levels?.problem ? " problem" : ""}`} />
+                  <span>
+                    <span className="voice-bar-title">{levels?.problem ? "No sound" : "Voice connected"}</span>
+                    <span className="voice-bar-channel">{inVoice.name}</span>
+                  </span>
+                </button>
+                <VoiceButtons bridge={bridge} voice={voice} />
+              </div>
+            )}
 
-        <aside className="present" aria-label="Members">
-          <h2 className="rail-title">Online — {onlineOthers.length + (me ? 1 : 0)}</h2>
-          <ul className="member-list">
-            {state.members
-              .filter((m) => m.online)
-              .map((m) => (
-                <MemberRow key={m.id} member={m} canGrant={!!me?.creator} onAdmin={setAdmin} />
-              ))}
-          </ul>
-          {others.some((m) => !m.online) && (
-            <>
-              <h2 className="rail-title">Offline — {others.filter((m) => !m.online).length}</h2>
-              <ul className="member-list">
-                {others
-                  .filter((m) => !m.online)
-                  .map((m) => (
-                    <MemberRow key={m.id} member={m} canGrant={!!me?.creator} onAdmin={setAdmin} />
-                  ))}
-              </ul>
-            </>
-          )}
-        </aside>
+            <footer className="me">
+              <button type="button" className="me-name" onClick={() => setDialog("rename")} title="Change your name">
+                {me?.name ?? status.name ?? "…"}
+              </button>
+              <button
+                type="button"
+                className={`icon-button${update?.available ? " on" : ""}`}
+                onClick={() => setDialog("settings")}
+                title={update?.available ? `Version ${update.latest} is available` : "Settings"}
+              >
+                Settings
+                {update?.available && <span className="update-dot" aria-label="update available" />}
+              </button>
+            </footer>
+          </nav>
 
-        {dialog === "channel" && (
-          <NewChannelDialog
-            bridge={bridge}
-            onClose={() => setDialog(null)}
-            onCreated={(channel) => {
-              loadChannels().then(() => {
-                if (channel.voice) dispatch({ type: "open-voice", channelId: channel.id });
-                else dispatch({ type: "open", channelId: channel.id });
-              });
-              setDialog(null);
+          <main
+            className={`room${dropping ? " dropping" : ""}`}
+            onDragOver={(e) => {
+              // In the desktop app the window handles file drops (above).
+              if (bridge.onFileDrop || !e.dataTransfer.types.includes("Files") || !active) return;
+              e.preventDefault();
+              setDropping(true);
             }}
+            onDragLeave={(e) => {
+              if (e.currentTarget === e.target) setDropping(false);
+            }}
+            onDrop={(e) => {
+              if (bridge.onFileDrop || !e.dataTransfer.files.length) return;
+              e.preventDefault();
+              setDropping(false);
+              sendInMemory(Array.from(e.dataTransfer.files));
+            }}
+          >
+            {!voiceView && <RoomBackground />}
+            {dropping && <div className="drop-hint">Drop to send</div>}
+            {state.view?.kind === "missed" ? (
+              <Missed
+                bridge={bridge}
+                channels={state.channels}
+                unread={state.unread}
+                onOpen={(id) => dispatch({ type: "open", channelId: id })}
+              />
+            ) : voiceView ? (
+              <VoiceRoom
+                bridge={bridge}
+                channel={voiceView}
+                voice={voice}
+                levels={levels}
+                channels={state.channels}
+                volumes={volumes}
+                mutedPeople={mutedPeople}
+                onVolume={setVolume}
+                onError={(text) => textChannels[0] && dispatch({ type: "system", channelId: textChannels[0].id, text })}
+              />
+            ) : active ? (
+              <>
+                <header className="room-head">
+                  <h1>
+                    <span className="hash">#</span>
+                    {active.name}
+                  </h1>
+                </header>
+
+                {onlineOthers.length === 0 && others.length > 0 && (
+                  <div className="banner calm" role="status">
+                    Nobody's online. Your messages will go out when someone comes back.
+                  </div>
+                )}
+
+                <MessageList
+                  channelId={active.id}
+                  channelName={active.name}
+                  messages={state.messages[active.id] ?? []}
+                  awayFrom={state.divider[active.id] ?? null}
+                  hasMore={state.hasMore[active.id] ?? false}
+                  loaded={state.loaded[active.id] ?? false}
+                  loadingOlder={loadingOlder}
+                  onLoadOlder={loadOlder}
+                />
+
+                <Composer
+                  username={me?.name ?? "you"}
+                  channelName={active.name}
+                  disabled={false}
+                  onSend={send}
+                  onTyping={() => undefined}
+                  onAttach={attach}
+                  onPasteFiles={sendInMemory}
+                  onPasteClipboard={pasteClipboard}
+                />
+                <div className="typing" />
+              </>
+            ) : (
+              <div className="room-empty">No channels yet.</div>
+            )}
+          </main>
+
+          <aside className="present" aria-label="Members">
+            <h2 className="rail-title">Online — {onlineOthers.length + (me ? 1 : 0)}</h2>
+            <ul className="member-list">
+              {state.members
+                .filter((m) => m.online)
+                .map((m) => (
+                  <MemberRow key={m.id} member={m} mutedForMe={mutedPeople.includes(m.id)} onOpen={openPerson} />
+                ))}
+            </ul>
+            {others.some((m) => !m.online) && (
+              <>
+                <h2 className="rail-title">Offline — {others.filter((m) => !m.online).length}</h2>
+                <ul className="member-list">
+                  {others
+                    .filter((m) => !m.online)
+                    .map((m) => (
+                      <MemberRow key={m.id} member={m} mutedForMe={mutedPeople.includes(m.id)} onOpen={openPerson} />
+                    ))}
+                </ul>
+              </>
+            )}
+          </aside>
+
+          {dialog === "channel" && (
+            <NewChannelDialog
+              bridge={bridge}
+              onClose={() => setDialog(null)}
+              onCreated={(channel) => {
+                loadChannels().then(() => {
+                  if (channel.voice) dispatch({ type: "open-voice", channelId: channel.id });
+                  else dispatch({ type: "open", channelId: channel.id });
+                });
+                setDialog(null);
+              }}
+            />
+          )}
+          {dialog === "invite" && <InviteDialog bridge={bridge} onClose={() => setDialog(null)} />}
+          {dialog === "backup" && <BackupDialog bridge={bridge} onClose={() => setDialog(null)} />}
+          {dialog === "settings" && (
+            <SettingsDialog
+              bridge={bridge}
+              known={update}
+              ownedGroup={me?.creator ? (status.group?.name ?? null) : null}
+              inCall={!!voice.channel}
+              onBackup={() => setDialog("backup")}
+              onClose={() => setDialog(null)}
+            />
+          )}
+          {editingChannel && (
+            <EditChannelDialog bridge={bridge} channel={editingChannel} onClose={() => setEditing(null)} />
+          )}
+          {dialog === "rename" && (
+            <RenameDialog bridge={bridge} current={me?.name ?? ""} onClose={() => setDialog(null)} />
+          )}
+        </div>
+        {person && personMember && (
+          <PersonCard
+            member={personMember}
+            anchor={person.anchor}
+            volume={volumes[person.id] ?? 1}
+            mutedForMe={mutedPeople.includes(person.id)}
+            canGrant={!!me?.creator}
+            onVolume={(v) => setVolume(person.id, v)}
+            onMute={(m) => setMuted(person.id, m)}
+            onAdmin={(admin) => setAdmin(personMember, admin)}
+            onClose={closePerson}
           />
         )}
-        {dialog === "invite" && <InviteDialog bridge={bridge} onClose={() => setDialog(null)} />}
-        {dialog === "backup" && <BackupDialog bridge={bridge} onClose={() => setDialog(null)} />}
-        {dialog === "settings" && (
-          <SettingsDialog
-            bridge={bridge}
-            known={update}
-            ownedGroup={me?.creator ? (status.group?.name ?? null) : null}
-            inCall={!!voice.channel}
-            onBackup={() => setDialog("backup")}
-            onClose={() => setDialog(null)}
-          />
-        )}
-        {editingChannel && (
-          <EditChannelDialog bridge={bridge} channel={editingChannel} onClose={() => setEditing(null)} />
-        )}
-        {dialog === "rename" && (
-          <RenameDialog bridge={bridge} current={me?.name ?? ""} onClose={() => setDialog(null)} />
-        )}
-      </div>
+      </PersonContext.Provider>
     </BridgeContext.Provider>
   );
 }
@@ -661,25 +712,22 @@ function RoomBackground() {
 
 function MemberRow({
   member,
-  canGrant,
-  onAdmin,
+  mutedForMe,
+  onOpen,
 }: {
   member: Member;
-  /** You own the group, so you can make others admins. */
-  canGrant: boolean;
-  onAdmin: (member: Member, admin: boolean) => void;
+  mutedForMe: boolean;
+  onOpen: (id: string, anchor: HTMLElement) => void;
 }) {
   const role = member.me ? "you" : member.creator ? "owner" : member.admin ? "admin" : null;
   return (
     <li className={`member${member.online ? " online" : ""}`}>
-      <span className="dot" />
-      <span className="member-name">{member.name}</span>
-      {role && <span className="role">{role}</span>}
-      {canGrant && !member.me && (
-        <button type="button" className="member-action" onClick={() => onAdmin(member, !member.admin)}>
-          {member.admin ? "remove admin" : "make admin"}
-        </button>
-      )}
+      <button type="button" className="member-open" onClick={(e) => onOpen(member.id, e.currentTarget)}>
+        <span className="dot" />
+        <span className="member-name">{member.name}</span>
+        {mutedForMe && <MutedForMe />}
+        {role && <span className="role">{role}</span>}
+      </button>
     </li>
   );
 }

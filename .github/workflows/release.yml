@@ -37,7 +37,7 @@ jobs:
       - run: cargo build --release --locked
         working-directory: desktop/src-tauri
       - run: sh scripts/package-linux.sh
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: linux
           path: release/*.tar.gz
@@ -60,7 +60,23 @@ jobs:
         with:
           workspaces: desktop/src-tauri
           cache-on-failure: true
-      - uses: ilammy/msvc-dev-cmd@v1
+      # Visual Studio's compiler settings for the next steps: what
+      # ilammy/msvc-dev-cmd did, without its outdated Node 20 runtime.
+      - name: Load Visual Studio's settings
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio's C++ tools weren't found" }
+          $before = @{}
+          Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+          $after = cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set"
+          if ($LASTEXITCODE -ne 0) { throw "vcvars64.bat failed" }
+          foreach ($line in $after) {
+            if ($line -match '^([^=]+)=(.*)$' -and $before[$matches[1]] -ne $matches[2]) {
+              "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
       - run: python -m pip install meson ninja
       # Echo cancellation. If WebRTC doesn't build, the release still goes out
       # with noise suppression only (RNNoise).
@@ -96,7 +112,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           mkdir -p release
           cp desktop/src-tauri/target/release/bundle/nsis/*-setup.exe "release/wired-windows-x86_64-setup-$version.exe"
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v6
         with:
           name: windows
           path: release/*.exe
@@ -106,7 +122,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v6
+      - uses: actions/download-artifact@v7
         with:
           path: release
           merge-multiple: true

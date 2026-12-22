@@ -50,6 +50,8 @@ fn main() {
 }
 `;
 
+const DAY = 86_400_000;
+
 export function demoBridge(preset: string | null): Bridge {
   const me = { id: "me", name: "you" };
   let status: Status = { id: me.id, name: null, group: null, joining: false, deleted_group: null };
@@ -72,6 +74,7 @@ export function demoBridge(preset: string | null): Bridge {
     speech_check: true,
     sensitivity: null,
     volumes: {},
+    muted_people: [],
   };
   const levelListeners = new Set<(l: VoiceLevels) => void>();
   let levelTimer: ReturnType<typeof setInterval> | null = null;
@@ -185,7 +188,9 @@ export function demoBridge(preset: string | null): Bridge {
       { id: "chat", name: "chat" },
       { id: "voice", name: "voice", voice: true },
     ];
-    members = [{ id: me.id, name: myName, online: true, me: true, creator: true, admin: false }];
+    members = [
+      { id: me.id, name: myName, online: true, me: true, creator: true, admin: false, joined: Date.now() - 20 * DAY, last_seen: null },
+    ];
   }
 
   if (preset === "away") {
@@ -195,9 +200,9 @@ export function demoBridge(preset: string | null): Bridge {
     const kei = { id: "kei", name: "kei" };
     const mika = { id: "mika", name: "mika" };
     members.push(
-      { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true },
-      { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false },
-      { id: "rei", name: "rei", online: true, me: false, creator: false, admin: false },
+      { id: kei.id, name: "kei", online: true, me: false, creator: false, admin: true, joined: Date.now() - 19 * DAY, last_seen: Date.now() },
+      { id: mika.id, name: "mika", online: false, me: false, creator: false, admin: false, joined: Date.now() - 7 * DAY, last_seen: Date.now() - 3 * 3600_000 },
+      { id: "rei", name: "rei", online: true, me: false, creator: false, admin: false, joined: Date.now() - 2 * DAY, last_seen: Date.now() },
     );
     voice.members = [
       { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false },
@@ -418,6 +423,10 @@ export function demoBridge(preset: string | null): Bridge {
     voiceSettings: async () => ({ ...voiceSettings, echo_available: true }),
     setVoiceSettings: async (settings) => {
       voiceSettings = settings;
+    },
+    voiceMutePerson: async (member, muted) => {
+      const rest = voiceSettings.muted_people.filter((m) => m !== member);
+      voiceSettings = { ...voiceSettings, muted_people: muted ? [...rest, member] : rest };
     },
     voiceSetVolume: async (member, volume) => {
       voiceSettings = { ...voiceSettings, volumes: { ...voiceSettings.volumes, [member]: volume } };

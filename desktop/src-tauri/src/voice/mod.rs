@@ -5,7 +5,11 @@ pub mod devices;
 pub mod dsp;
 pub mod engine;
 
-use std::{collections::HashMap, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Mutex,
+};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, State};
@@ -30,6 +34,8 @@ pub struct VoiceSettings {
     pub sensitivity: Option<f32>,
     /// Per-person volume, 0.0–2.0, by member id.
     pub volumes: HashMap<String, f32>,
+    /// People muted for you only, by member id.
+    pub muted_people: HashSet<String>,
 }
 
 impl Default for VoiceSettings {
@@ -41,6 +47,7 @@ impl Default for VoiceSettings {
             speech_check: true,
             sensitivity: None,
             volumes: HashMap::new(),
+            muted_people: HashSet::new(),
         }
     }
 }
@@ -85,6 +92,7 @@ impl Voice {
             speech_check: s.speech_check,
             sensitivity: s.sensitivity,
             volumes: s.volumes,
+            muted_people: s.muted_people,
             muted: state.muted,
             deafened: state.deafened,
         }
@@ -209,6 +217,7 @@ pub async fn set_voice_settings(
             l.speech_check = settings.speech_check;
             l.sensitivity = settings.sensitivity;
             l.volumes = settings.volumes.clone();
+            l.muted_people = settings.muted_people.clone();
         });
     }
     Ok(())
@@ -229,6 +238,24 @@ pub async fn voice_set_volume(state: State<'_, AppState>, member: String, volume
     };
     voice.save();
     voice.update(|l| l.volumes = volumes);
+    Ok(())
+}
+
+/// Stops (or starts again) hearing someone, on this computer only.
+#[tauri::command]
+pub async fn voice_mute_person(state: State<'_, AppState>, member: String, muted: bool) -> Res<()> {
+    let voice = &state.voice;
+    let muted_people = {
+        let mut s = voice.settings.lock().unwrap();
+        if muted {
+            s.muted_people.insert(member);
+        } else {
+            s.muted_people.remove(&member);
+        }
+        s.muted_people.clone()
+    };
+    voice.save();
+    voice.update(|l| l.muted_people = muted_people);
     Ok(())
 }
 

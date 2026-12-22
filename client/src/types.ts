@@ -84,6 +84,10 @@ export interface Member {
   creator: boolean;
   /** Can manage channels. */
   admin: boolean;
+  /** When they joined the group (ms). */
+  joined: number | null;
+  /** When you were last connected to them (ms), if ever. */
+  last_seen: number | null;
 }
 
 export type NodeEvent =
@@ -149,6 +153,8 @@ export interface VoiceSettings {
   sensitivity: number | null;
   /** Per-person volume (1 = normal, up to 2). */
   volumes: Record<string, number>;
+  /** People muted for you only. */
+  muted_people: string[];
 }
 
 export interface VoiceSettingsView extends VoiceSettings {

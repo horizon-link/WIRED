@@ -5,6 +5,17 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Click anyone's name to see their card: role, online status or when they were last seen, and when they joined.
+- Mute someone for yourself, or set their volume, from their card. Saved on your computer only.
+
+### Changed
+
+- Making or removing admins moved to the person's card.
+- If WIRED can't open its window on Windows, it now says why instead of not appearing, and offers Microsoft's WebView2 page when that's the cause.
+- The README lists what to install first on each Linux distro and on Windows.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

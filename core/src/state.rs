@@ -31,6 +31,8 @@ pub struct GroupState {
     pub group: Option<GroupInfo>,
     /// author key → display name
     pub members: BTreeMap<String, String>,
+    /// author key → when they joined (their signed join time, ms)
+    pub joined: BTreeMap<String, i64>,
     /// Members the owner made admins. The owner isn't listed here.
     pub admins: BTreeSet<String>,
     pub channels: Vec<ChannelInfo>,
@@ -70,6 +72,7 @@ impl GroupState {
                         created_by: p.author.clone(),
                     });
                     state.members.insert(p.author.clone(), name.clone());
+                    state.joined.insert(p.author.clone(), p.ts);
                 }
                 Body::Invite {
                     token_hash,
@@ -87,6 +90,7 @@ impl GroupState {
                     if valid {
                         state.used_invites.insert(hash, p.author.clone());
                         state.members.insert(p.author.clone(), name.clone());
+                        state.joined.insert(p.author.clone(), p.ts);
                     }
                 }
                 Body::Profile { name } if member => {

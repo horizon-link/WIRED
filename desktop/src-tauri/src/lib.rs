@@ -453,6 +453,7 @@ pub fn run() {
             voice::voice_settings,
             voice::set_voice_settings,
             voice::voice_set_volume,
+            voice::voice_mute_person,
             voice::mic_test,
         ])
         .setup(|app| {
@@ -502,8 +503,11 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("failed to start WIRED");
+        .build(tauri::generate_context!());
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => startup_failed(&e.to_string()),
+    };
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
@@ -516,6 +520,55 @@ pub fn run() {
             });
         }
     });
+}
+
+/// Microsoft's page for the WebView2 Runtime, which draws WIRED's window on
+/// Windows.
+#[cfg(windows)]
+const WEBVIEW2_PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2";
+
+/// WIRED couldn't open its window. Windows release builds have no console, so
+/// without this the app would just not appear: say why instead.
+fn startup_failed(error: &str) -> ! {
+    eprintln!("WIRED couldn't start: {error}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{
+            Shell::ShellExecuteW,
+            WindowsAndMessaging::{
+                IDYES, MB_ICONERROR, MB_OK, MB_YESNO, MessageBoxW, SW_SHOWNORMAL,
+            },
+        };
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let webview = error.to_lowercase().contains("webview");
+        let text = if webview {
+            format!(
+                "WIRED couldn't start because Microsoft WebView2 Runtime isn't working on this computer.\n\n{error}\n\nOpen the WebView2 download page?"
+            )
+        } else {
+            format!("WIRED couldn't start.\n\n{error}")
+        };
+        let (text, title) = (wide(&text), wide("WIRED"));
+        let style = if webview { MB_YESNO } else { MB_OK } | MB_ICONERROR;
+        // SAFETY: both strings are NUL-terminated UTF-16 that outlive the call.
+        let answer =
+            unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), style) };
+        if webview && answer == IDYES {
+            let (open, url) = (wide("open"), wide(WEBVIEW2_PAGE));
+            // SAFETY: as above; null means "no parameters / default folder".
+            unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    open.as_ptr(),
+                    url.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+    }
+    std::process::exit(1)
 }
 
 #[cfg(test)]

@@ -10,6 +10,13 @@ export function useBridge(): Bridge {
   return bridge;
 }
 
+/** Opens the card for a person, next to the element that was clicked. */
+export const PersonContext = createContext<(id: string, anchor: HTMLElement) => void>(() => undefined);
+
+export function useOpenPerson() {
+  return useContext(PersonContext);
+}
+
 export function useAppearance(): Appearance {
   return useSyncExternalStore(subscribeAppearance, currentAppearance);
 }

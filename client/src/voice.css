@@ -504,3 +504,164 @@ select:focus {
 .noise-choice .segmented {
   margin: 0;
 }
+
+/* --- people: names that open a person's card ----------------------------------- */
+
+.member-open,
+.voice-person-who,
+.row .author {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.member-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.member-open:hover .member-name,
+.voice-person-who:hover .voice-person-name,
+.row .author:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.voice-person-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+button.voice-avatar {
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.voice-tile .muted-for-me {
+  left: 10px;
+  right: auto;
+}
+
+.muted-for-me {
+  color: var(--faint);
+}
+
+.person-card {
+  position: fixed;
+  z-index: 50;
+  width: 260px;
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--void) 70%, transparent);
+}
+
+.person-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.person-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: hsl(var(--hue) 42% 40%);
+  color: #fff;
+  font-family: var(--display);
+  font-size: 24px;
+}
+
+.person-who {
+  display: grid;
+  min-width: 0;
+}
+
+.person-name {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-role {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.person-facts {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.person-facts div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.person-facts dt {
+  color: var(--faint);
+}
+
+.person-facts dd {
+  margin: 0;
+  text-align: right;
+}
+
+.person-facts dd.on {
+  color: var(--signal);
+}
+
+.person-controls {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.person-controls .check {
+  margin: 0;
+}
+
+.person-volume {
+  display: grid;
+  grid-template-columns: auto 1fr 3.2em;
+  align-items: center;
+  gap: 8px;
+}
+
+.person-volume input {
+  padding: 0;
+  border: none;
+  background: none;
+  accent-color: var(--signal);
+}
+
+.person-volume input:disabled {
+  opacity: 0.4;
+}
+
+.person-volume-value {
+  text-align: right;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

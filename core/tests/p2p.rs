@@ -665,3 +665,29 @@ async fn someone_who_just_joined_sees_who_is_already_talking() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_show_when_they_joined_and_were_last_seen() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let kei = a.members().into_iter().find(|m| m.name == "kei").unwrap();
+    assert!(kei.joined.is_some());
+    assert!(kei.last_seen.is_some(), "seen when connected");
+    let ana = b.members().into_iter().find(|m| m.name == "ana").unwrap();
+    assert!(
+        ana.joined.unwrap() <= kei.joined.unwrap(),
+        "the owner joined first"
+    );
+
+    let before = kei.last_seen.unwrap();
+    b.shutdown().await;
+    until("a notices kei left", || {
+        a.members().iter().any(|m| m.name == "kei" && !m.online)
+    })
+    .await;
+    let kei = a.members().into_iter().find(|m| m.name == "kei").unwrap();
+    assert!(
+        kei.last_seen.unwrap() >= before,
+        "updated when they went offline"
+    );
+}
