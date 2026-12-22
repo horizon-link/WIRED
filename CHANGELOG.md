@@ -5,6 +5,10 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Changed
+
+- Choosing the part of a profile picture happens in a bigger window that shows the whole picture.
+
 ### Fixed
 
 - Choosing a profile picture said every picture couldn't be read.

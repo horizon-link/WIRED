@@ -1557,14 +1557,18 @@ ol.md-list {
   gap: 6px;
 }
 
-/* Choosing the part of a picture to show. */
-.cropper {
-  display: grid;
-  justify-items: center;
-  gap: 14px;
+/* Choosing the part of a picture to show: a big window, so a whole wallpaper fits. */
+.dialog.crop-dialog {
+  width: fit-content;
+  max-width: calc(100vw - 32px);
 }
 
-.crop-frame {
+.cropper {
+  display: grid;
+  gap: 16px;
+}
+
+.crop-stage {
   position: relative;
   overflow: hidden;
   background: var(--void);
@@ -1573,11 +1577,11 @@ ol.md-list {
   user-select: none;
 }
 
-.crop-frame:active {
+.crop-stage:active {
   cursor: grabbing;
 }
 
-.crop-frame img {
+.crop-stage img {
   position: absolute;
   left: 0;
   top: 0;
@@ -1589,22 +1593,27 @@ ol.md-list {
 /* Everything outside the circle is dimmed: the circle is what people see. */
 .crop-mask {
   position: absolute;
-  inset: 0;
   border-radius: 50%;
-  box-shadow: 0 0 0 999px color-mix(in srgb, var(--void) 72%, transparent);
+  box-shadow: 0 0 0 2000px color-mix(in srgb, var(--void) 70%, transparent);
   outline: 1px solid color-mix(in srgb, var(--signal) 70%, transparent);
   pointer-events: none;
+}
+
+.crop-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 .crop-zoom {
   display: flex;
   align-items: center;
   gap: 12px;
-  width: 260px;
+  flex: 1;
+  min-width: 180px;
+  max-width: 320px;
   color: var(--dim);
   font-size: 13px;
-}
-
-.cropper .dialog-actions {
-  justify-self: stretch;
 }

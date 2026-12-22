@@ -4,12 +4,15 @@ export function Dialog({
   title,
   onClose,
   wide = false,
+  className,
   onEscape,
   children,
 }: {
   title: string;
   onClose: () => void;
   wide?: boolean;
+  /** Extra class, for a dialog that needs its own size. */
+  className?: string;
   /** Escape does this instead of closing, when given. */
   onEscape?: () => void;
   children: ReactNode;
@@ -28,7 +31,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className={wide ? "dialog wide" : "dialog"}
+      className={["dialog", wide && "wide", className].filter(Boolean).join(" ")}
       onClose={() => {
         // React's dev mode closes and reopens on mount; only a real close counts.
         if (!ref.current?.open) onClose();

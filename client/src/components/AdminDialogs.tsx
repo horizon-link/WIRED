@@ -220,7 +220,12 @@ export function ProfileDialog({
   const hasPicture = picture === undefined ? Boolean(me.avatar) : picture !== null;
   if (cropping) {
     return (
-      <Dialog title="Choose what to show" onClose={onClose} onEscape={() => setCropping(null)}>
+      <Dialog
+        title="Choose what to show"
+        className="crop-dialog"
+        onClose={onClose}
+        onEscape={() => setCropping(null)}
+      >
         <ImageCropper file={cropping} onCancel={() => setCropping(null)} onPick={(crop) => cut(cropping, crop)} />
       </Dialog>
     );
