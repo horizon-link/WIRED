@@ -5,6 +5,12 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Edit and delete your own messages. Hover one for the buttons, or press the up arrow in an empty box to edit your last one. Deleting erases it on everyone's computer.
+- Pin messages. The Pinned button at the top of a channel lists them.
+- Desktop notifications while WIRED isn't in front. Choose all new messages, mentions only or none in Settings.
+
 ## [0.9.2] - 2026-12-22
 
 ### Changed

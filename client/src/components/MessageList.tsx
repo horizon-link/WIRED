@@ -1,4 +1,5 @@
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { avatarHue } from "../lib/appearance";
 import { buildStream, formatTime } from "../lib/format";
 import { parseMarkdown, plainText, previewLink, type Block } from "../lib/markdown";
@@ -18,8 +19,20 @@ interface Props {
   loaded: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
-  /** The Reply button on a message. */
-  onReply?: (message: Message) => void;
+  actions?: MessageActions;
+}
+
+/** The buttons on a message. */
+export interface MessageActions {
+  onReply: (message: Message) => void;
+  onPin: (message: Message) => void;
+  /** Your own messages only. */
+  onEdit: (message: Message) => void;
+  onDelete: (message: Message) => void;
+  /** The message being edited, if any. */
+  editing: string | null;
+  onSaveEdit: (message: Message, text: string) => void;
+  onCancelEdit: () => void;
 }
 
 /** "@name" for each mentioned member, tinted; yours stands out more. */
@@ -60,14 +73,81 @@ export const Body = memo(function Body({
   );
 });
 
-/** Scrolls to a message already on screen and flashes it. */
-function jumpTo(id: string) {
-  const row = document.querySelector<HTMLElement>(`[data-message="${CSS.escape(id)}"]`);
-  if (!row) return;
+/** Scrolls to a message already in the list and flashes it. False if it isn't there. */
+export function jumpTo(id: string): boolean {
+  const row = document.querySelector<HTMLElement>(`.stream [data-message="${CSS.escape(id)}"]`);
+  if (!row) return false;
   row.scrollIntoView({ block: "center", behavior: "smooth" });
   row.classList.remove("flash");
   void row.offsetWidth; // restart the animation
   row.classList.add("flash");
+  return true;
+}
+
+/** Changes a message in place: Enter saves, Escape cancels. */
+function EditBox({
+  message,
+  onSave,
+  onCancel,
+}: {
+  message: Message;
+  onSave: (text: string) => void;
+  onCancel: () => void;
+}) {
+  const [text, setText] = useState(message.text);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const empty = !text.trim() && message.files.length === 0;
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, 320)}px`;
+  }, [text]);
+
+  useEffect(() => {
+    const el = ref.current;
+    el?.focus();
+    el?.setSelectionRange(el.value.length, el.value.length);
+    el?.scrollIntoView({ block: "nearest" });
+  }, []);
+
+  function save() {
+    if (empty) return;
+    if (text.trim() === message.text) onCancel();
+    else onSave(text.trim());
+  }
+
+  return (
+    <div className="edit-box">
+      <textarea
+        ref={ref}
+        rows={1}
+        value={text}
+        maxLength={4000}
+        aria-label="Edit message"
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          } else if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            save();
+          }
+        }}
+        spellCheck
+      />
+      <div className="edit-actions">
+        <button type="button" onClick={save} disabled={empty}>
+          Save
+        </button>
+        <button type="button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function Quote({ reply }: { reply: ReplyView }) {
@@ -85,12 +165,13 @@ function Quote({ reply }: { reply: ReplyView }) {
 export function MessageRow({
   message,
   head,
-  onReply,
+  actions,
 }: {
   message: Message;
   head: boolean;
-  onReply?: (message: Message) => void;
+  actions?: MessageActions;
 }) {
+  const editing = actions?.editing === message.id;
   const classes = ["row", head && "head", message.system && "system", message.mine && "self", message.mentions_me && "mentions-me"]
     .filter(Boolean)
     .join(" ");
@@ -127,7 +208,21 @@ export function MessageRow({
         {message.replies?.map((reply) => (
           <Quote key={reply.id} reply={reply} />
         ))}
-        <Body blocks={blocks} names={names} mine={mine} />
+        {editing ? (
+          <EditBox
+            message={message}
+            onSave={(text) => actions.onSaveEdit(message, text)}
+            onCancel={actions.onCancelEdit}
+          />
+        ) : (
+          <Body blocks={blocks} names={names} mine={mine} />
+        )}
+        {message.edited && !editing && (
+          <span className="edited" title={`Edited ${new Date(message.edited).toLocaleString()}`}>
+            edited
+          </span>
+        )}
+        {message.pinned && <span className="pinned-mark">pinned</span>}
         {message.late && (
           <span
             className="late"
@@ -141,17 +236,32 @@ export function MessageRow({
           <Attachment key={file.hash} file={file} />
         ))}
       </div>
-      {onReply && !message.system && (
-        <button type="button" className="reply-button" onClick={() => onReply(message)}>
-          Reply
-        </button>
+      {actions && !message.system && !editing && (
+        <div className="row-actions">
+          <button type="button" onClick={() => actions.onReply(message)}>
+            Reply
+          </button>
+          <button type="button" onClick={() => actions.onPin(message)}>
+            {message.pinned ? "Unpin" : "Pin"}
+          </button>
+          {message.mine && (
+            <>
+              <button type="button" onClick={() => actions.onEdit(message)}>
+                Edit
+              </button>
+              <button type="button" className="delete" onClick={() => actions.onDelete(message)}>
+                Delete
+              </button>
+            </>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
 export function MessageList(props: Props) {
-  const { channelId, channelName, messages, awayFrom, hasMore, loaded, loadingOlder, onLoadOlder, onReply } = props;
+  const { channelId, channelName, messages, awayFrom, hasMore, loaded, loadingOlder, onLoadOlder, actions } = props;
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const last = useRef({ channelId, firstId: null as string | null, height: 0, jumped: false });
@@ -227,7 +337,7 @@ export function MessageList(props: Props) {
               </div>
             );
           }
-          return <MessageRow key={item.key} message={item.message} head={item.head} onReply={onReply} />;
+          return <MessageRow key={item.key} message={item.message} head={item.head} actions={actions} />;
         })}
       </div>
     </div>

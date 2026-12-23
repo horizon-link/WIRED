@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { errorText, type Bridge } from "../bridge";
-import { applyAppearance } from "../lib/appearance";
+import { applyAppearance, type NotifyMode } from "../lib/appearance";
 import { useAppearance } from "../lib/context";
 import type { UpdateInfo } from "../types";
 import { AppearancePanel } from "./AppearancePanel";
@@ -91,6 +91,8 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
             {update?.available && <UpdateRow bridge={bridge} update={update} />}
           </section>
 
+          <NotificationsChoice bridge={bridge} />
+
           <section className="settings-section" aria-labelledby="settings-files">
             <h3 id="settings-files">Files</h3>
             <div className="settings-actions">
@@ -149,6 +151,39 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
         </button>
       </div>
     </Dialog>
+  );
+}
+
+const NOTIFY_MODES: { id: NotifyMode; label: string }[] = [
+  { id: "all", label: "All new messages" },
+  { id: "mentions", label: "Mentions only" },
+  { id: "none", label: "None" },
+];
+
+function NotificationsChoice({ bridge }: { bridge: Bridge }) {
+  const look = useAppearance();
+  return (
+    <section className="settings-section" aria-labelledby="settings-notify">
+      <h3 id="settings-notify">Notifications</h3>
+      <div className="segmented" role="radiogroup" aria-labelledby="settings-notify">
+        {NOTIFY_MODES.map((mode) => (
+          <button
+            key={mode.id}
+            type="button"
+            role="radio"
+            aria-checked={look.notify === mode.id}
+            onClick={() => {
+              const next = { ...look, notify: mode.id };
+              applyAppearance(next);
+              bridge.saveAppearance(JSON.stringify(next)).catch(() => undefined);
+            }}
+          >
+            {mode.label}
+          </button>
+        ))}
+      </div>
+      <p className="field-hint">Shown while WIRED is open but not in front.</p>
+    </section>
   );
 }
 

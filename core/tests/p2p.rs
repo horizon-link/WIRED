@@ -796,3 +796,105 @@ async fn typing_reaches_the_others() {
     .expect("kei hears ana typing");
     assert_eq!(got, (chat(&b), a.id().to_string()));
 }
+
+#[tokio::test]
+async fn edits_reach_everyone_and_only_the_author_can_make_them() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let sent = a.send(&chat(&a), "helo").unwrap();
+    until("b gets it", || texts(&b) == ["helo"]).await;
+
+    assert!(b.edit_message(&sent.id, "hacked").is_err());
+    assert!(a.edit_message(&sent.id, "   ").is_err());
+    let answer = b
+        .send_reply(&chat(&b), "hi", std::slice::from_ref(&sent.id))
+        .unwrap();
+    a.edit_message(&sent.id, "hello").unwrap();
+    a.edit_message(&sent.id, "hello @kei").unwrap();
+    until("b sees the last edit", || {
+        texts(&b).first().is_some_and(|t| t == "hello @kei")
+    })
+    .await;
+    let page = b.messages(&chat(&b), None, 10).unwrap().messages;
+    assert!(page[0].edited.is_some());
+    assert!(page[0].mentions_me);
+    // The quote in the answer follows.
+    let quote = &page.iter().find(|m| m.id == answer.id).unwrap().replies[0];
+    assert_eq!(quote.text, "hello @kei");
+}
+
+#[tokio::test]
+async fn deleted_messages_are_erased_everywhere_even_for_newcomers() {
+    let (da, db, dc) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let (a, b) = pair(&da, &db).await;
+    let gone = a.send(&chat(&a), "regret-one").unwrap();
+    a.edit_message(&gone.id, "regret-two").unwrap();
+    a.send(&chat(&a), "stays").unwrap();
+    until("b has both", || texts(&b) == ["regret-two", "stays"]).await;
+
+    assert!(b.delete_message(&gone.id).is_err());
+    a.delete_message(&gone.id).unwrap();
+    until("b loses it", || texts(&b) == ["stays"]).await;
+    assert!(a.edit_message(&gone.id, "back").is_err());
+
+    // Someone new gets the rest, and nothing of the deleted one.
+    let invite = b.create_invite(24).await.unwrap();
+    let c = open(dc.path()).await;
+    c.join(&invite, "mika").unwrap();
+    until("c catches up", || {
+        !c.channels().is_empty() && texts(&c) == ["stays"]
+    })
+    .await;
+    a.send(&chat(&a), "still talking").unwrap();
+    until("c keeps up", || texts(&c) == ["stays", "still talking"]).await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+    c.shutdown().await;
+    for dir in [da.path(), db.path(), dc.path()] {
+        assert!(!disk_contains(dir, "regret-one"), "{}", dir.display());
+        assert!(!disk_contains(dir, "regret-two"), "{}", dir.display());
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_reaches_someone_who_was_offline() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let gone = a.send(&chat(&a), "oops").unwrap();
+    until("b gets it", || texts(&b) == ["oops"]).await;
+    b.shutdown().await;
+    a.delete_message(&gone.id).unwrap();
+    a.send(&chat(&a), "after").unwrap();
+    let b = open(db.path()).await;
+    until("b catches up", || texts(&b) == ["after"]).await;
+}
+
+#[tokio::test]
+async fn anyone_can_pin_and_unpin() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let one = a.send(&chat(&a), "one").unwrap();
+    let two = a.send(&chat(&a), "two").unwrap();
+    until("b has them", || texts(&b).len() == 2).await;
+
+    let pins = |n: &Node| -> Vec<String> {
+        n.pinned(&chat(n))
+            .unwrap()
+            .into_iter()
+            .map(|m| m.text)
+            .collect()
+    };
+    b.pin_message(&one.id, true).unwrap();
+    until("a sees the pin", || pins(&a) == ["one"]).await;
+    a.pin_message(&two.id, true).unwrap();
+    until("latest pin first", || pins(&b) == ["two", "one"]).await;
+    a.pin_message(&one.id, false).unwrap();
+    until("unpinned for both", || pins(&b) == ["two"]).await;
+    a.delete_message(&two.id).unwrap();
+    until("a deleted message isn't pinned", || pins(&b).is_empty()).await;
+}

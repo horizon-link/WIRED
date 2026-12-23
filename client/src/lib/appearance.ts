@@ -16,6 +16,9 @@ export type TextSize = "small" | "normal" | "large";
 export type Density = "compact" | "comfortable";
 export type BackgroundMode = "off" | "theme" | "custom";
 
+/** Which new messages show a desktop notification. */
+export type NotifyMode = "all" | "mentions" | "none";
+
 export interface Appearance {
   theme: ThemeId;
   /** The main color of the Custom theme, as #rrggbb. */
@@ -30,6 +33,7 @@ export interface Appearance {
   fade: number;
   /** Fetch titles and pictures for links (the site sees your IP). */
   linkPreviews: boolean;
+  notify: NotifyMode;
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -42,6 +46,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   background: "off",
   fade: 70,
   linkPreviews: false,
+  notify: "all",
 };
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -71,6 +76,7 @@ export function parseAppearance(json: string | null): Appearance {
     background: oneOf(raw.background, ["off", "theme", "custom"], d.background),
     fade: typeof raw.fade === "number" && raw.fade >= 0 && raw.fade <= 100 ? Math.round(raw.fade) : d.fade,
     linkPreviews: raw.linkPreviews === true,
+    notify: oneOf(raw.notify, ["all", "mentions", "none"], d.notify),
   };
 }
 

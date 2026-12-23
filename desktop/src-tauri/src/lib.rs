@@ -6,6 +6,7 @@
 
 mod files;
 mod media;
+mod notify;
 mod preview;
 mod update;
 mod voice;
@@ -195,6 +196,38 @@ async fn send(
     node(&state)
         .await
         .send_reply(&channel, &text, &replies.unwrap_or_default())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn edit_message(state: State<'_, AppState>, id: String, text: String) -> Res<()> {
+    node(&state)
+        .await
+        .edit_message(&id, &text)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_message(state: State<'_, AppState>, id: String) -> Res<()> {
+    node(&state)
+        .await
+        .delete_message(&id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pin_message(state: State<'_, AppState>, id: String, pinned: bool) -> Res<()> {
+    node(&state)
+        .await
+        .pin_message(&id, pinned)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pinned(state: State<'_, AppState>, channel: String) -> Res<Vec<MessageView>> {
+    node(&state)
+        .await
+        .pinned(&channel)
         .map_err(|e| e.to_string())
 }
 
@@ -445,6 +478,11 @@ pub fn run() {
             create_channel,
             messages,
             send,
+            edit_message,
+            delete_message,
+            pin_message,
+            pinned,
+            notify::notify,
             members,
             mark_read,
             unread,

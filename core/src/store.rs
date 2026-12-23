@@ -1,7 +1,7 @@
 //! Local storage. Each device keeps its own full copy of the group's events.
 //!
-//! Erasing (a deleted channel, a deleted group) wipes an event's content but,
-//! for channels, keeps a stub with its author and number. The stub tells peers
+//! Erasing (a deleted message, channel or group) wipes an event's content but,
+//! except for groups, keeps a stub with its author and number. The stub tells peers
 //! "this slot is gone on purpose", so they don't keep asking for it.
 
 use std::{collections::BTreeMap, path::Path, sync::Mutex};
@@ -32,6 +32,9 @@ pub struct ErasedSlot {
     pub seq: u64,
     pub id: String,
     pub channel: String,
+    /// For an erased edit: the message it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// What we send a peer for one slot of an author's events.
@@ -83,10 +86,66 @@ impl Store {
              CREATE INDEX IF NOT EXISTS events_id ON events (id);
              CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);",
         )?;
+        // Added in 0.10: which message an edit, deletion or pin is about.
+        let has_target = conn
+            .prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'target'")?
+            .exists([])?;
+        if !has_target {
+            conn.execute("ALTER TABLE events ADD COLUMN target TEXT", [])?;
+        }
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS events_target ON events (target, kind)",
+            [],
+        )?;
+        Self::learn_new_kinds(&conn)?;
+        Self::apply_deletions(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             db: Mutex::new(conn),
         })
+    }
+
+    /// Events that an older version of the app stored without understanding
+    /// them get their real kind now that this version does.
+    fn learn_new_kinds(conn: &Connection) -> Result<(), StoreError> {
+        let rows: Vec<(i64, SignedEvent)> = conn
+            .prepare("SELECT rid, payload, sig FROM events WHERE kind = 'unknown'")?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    SignedEvent {
+                        payload: r.get(1)?,
+                        sig: r.get(2)?,
+                    },
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (rid, signed) in rows {
+            let Ok(event) = signed.verify() else { continue };
+            let body = &event.payload.body;
+            if body.kind() != "unknown" {
+                conn.execute(
+                    "UPDATE events SET kind = ?2, channel = ?3, target = ?4 WHERE rid = ?1",
+                    params![rid, body.kind(), body.channel(), body.target()],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Erases every message (and edit) its author deleted.
+    fn apply_deletions(conn: &Connection) -> Result<(), StoreError> {
+        let n = conn.execute(
+            "UPDATE events SET kind = ?1, payload = '', sig = ''
+             WHERE kind IN ('message', 'edit') AND EXISTS (
+                 SELECT 1 FROM events d WHERE d.kind = 'delete' AND d.author = events.author
+                 AND d.target = COALESCE(events.target, events.id))",
+            [ERASED],
+        )?;
+        if n > 0 {
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        Ok(())
     }
 
     /// Stores a verified event. `Ok(false)` if we already had it.
@@ -113,8 +172,8 @@ impl Store {
             None => {}
         }
         db.execute(
-            "INSERT INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at, target)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 event.id,
                 p.author,
@@ -125,6 +184,7 @@ impl Store {
                 event.signed.payload,
                 event.signed.sig,
                 received_at,
+                p.body.target(),
             ],
         )?;
         Ok(true)
@@ -134,15 +194,16 @@ impl Store {
     pub fn insert_erased(&self, slot: &ErasedSlot, received_at: i64) -> Result<bool, StoreError> {
         let db = self.db.lock().unwrap();
         let added = db.execute(
-            "INSERT OR IGNORE INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at)
-             VALUES (?1, ?2, ?3, 0, ?4, ?5, '', '', ?6)",
+            "INSERT OR IGNORE INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at, target)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, '', '', ?6, ?7)",
             params![
                 slot.id,
                 slot.author,
                 slot.seq as i64,
                 ERASED,
                 slot.channel,
-                received_at
+                received_at,
+                slot.message,
             ],
         )?;
         Ok(added > 0)
@@ -153,13 +214,68 @@ impl Store {
         let db = self.db.lock().unwrap();
         let n = db.execute(
             "UPDATE events SET kind = ?1, payload = '', sig = ''
-             WHERE channel = ?2 AND kind IN ('message', 'channel', 'rename_channel')",
+             WHERE channel = ?2
+             AND kind IN ('message', 'channel', 'rename_channel', 'edit', 'delete', 'pin')",
             params![ERASED, channel],
         )?;
         if n > 0 {
             db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         }
         Ok(n)
+    }
+
+    /// Wipes a message `author` wrote and its edits. Returns whether there was any.
+    pub fn erase_message(&self, author: &str, id: &str) -> Result<bool, StoreError> {
+        let db = self.db.lock().unwrap();
+        let n = db.execute(
+            "UPDATE events SET kind = ?1, payload = '', sig = ''
+             WHERE author = ?2 AND ((id = ?3 AND kind = 'message') OR (target = ?3 AND kind = 'edit'))",
+            params![ERASED, author, id],
+        )?;
+        if n > 0 {
+            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        Ok(n > 0)
+    }
+
+    /// The author's own signed deletion of one of their messages, if there is one.
+    pub fn deletion(&self, author: &str, id: &str) -> Result<Option<StoredEvent>, StoreError> {
+        Ok(self
+            .load(
+                "SELECT rid, payload, sig, received_at FROM events
+                 WHERE target = ?1 AND kind = 'delete' AND author = ?2 LIMIT 1",
+                params![id, author],
+            )?
+            .pop())
+    }
+
+    /// The latest edit the author made to one of their messages.
+    pub fn latest_edit(&self, author: &str, id: &str) -> Result<Option<StoredEvent>, StoreError> {
+        Ok(self
+            .load(
+                "SELECT rid, payload, sig, received_at FROM events
+                 WHERE target = ?1 AND kind = 'edit' AND author = ?2 ORDER BY seq DESC LIMIT 1",
+                params![id, author],
+            )?
+            .pop())
+    }
+
+    /// Pins and unpins of one message, oldest first.
+    pub fn pins_of(&self, id: &str) -> Result<Vec<StoredEvent>, StoreError> {
+        self.load(
+            "SELECT rid, payload, sig, received_at FROM events
+             WHERE target = ?1 AND kind = 'pin' ORDER BY ts, id",
+            params![id],
+        )
+    }
+
+    /// Pins and unpins in a channel, oldest first.
+    pub fn pins_in(&self, channel: &str) -> Result<Vec<StoredEvent>, StoreError> {
+        self.load(
+            "SELECT rid, payload, sig, received_at FROM events
+             WHERE channel = ?1 AND kind = 'pin' ORDER BY ts, id",
+            params![channel],
+        )
     }
 
     /// Erases every event and setting, except the keys starting with `keep`.
@@ -212,7 +328,7 @@ impl Store {
     ) -> Result<Vec<(u64, Outgoing)>, StoreError> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT seq, kind, id, channel, payload, sig FROM events
+            "SELECT seq, kind, id, channel, payload, sig, target FROM events
              WHERE author = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![author, after as i64, limit as i64], |r| {
@@ -223,6 +339,7 @@ impl Store {
                     seq,
                     id: r.get(2)?,
                     channel: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    message: r.get(6)?,
                 })
             } else {
                 Outgoing::Event(SignedEvent {
@@ -263,10 +380,11 @@ impl Store {
         Ok(out)
     }
 
-    /// Everything except messages: small, and what group state is built from.
+    /// Everything except messages and what's about them: small, and what group
+    /// state is built from.
     pub fn control_events(&self) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
-            "SELECT rid, payload, sig, received_at FROM events WHERE kind NOT IN ('message', 'erased') ORDER BY ts, id",
+            "SELECT rid, payload, sig, received_at FROM events WHERE kind NOT IN ('message', 'erased', 'edit', 'delete', 'pin') ORDER BY ts, id",
             [],
         )
     }
@@ -501,6 +619,7 @@ mod erase_tests {
             seq: 1,
             id: "made-up".into(),
             channel: "gone".into(),
+            message: None,
         };
         assert!(store.insert_erased(&fake, 0).unwrap());
         assert!(store.insert(&real, 0).unwrap());
@@ -520,5 +639,47 @@ mod erase_tests {
         assert!(store.version_vector().unwrap().is_empty());
         assert_eq!(store.get("group").unwrap(), None);
         assert_eq!(store.get("tombstone:g").unwrap().as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn events_an_older_app_stored_blindly_take_effect_after_updating() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("wired.db");
+        let key = SecretKey::generate();
+        let first = message(&key, 1, "chat");
+        let deletion = SignedEvent::create(
+            &key,
+            &Payload {
+                v: FORMAT_VERSION,
+                group: "g".into(),
+                author: key_hex(&key.public()),
+                seq: 2,
+                ts: 2,
+                body: Body::Delete {
+                    channel: "chat".into(),
+                    message: first.id.clone(),
+                },
+            },
+        )
+        .verify()
+        .unwrap();
+        {
+            // What 0.9 leaves behind: no target column, kind "unknown".
+            let store = Store::open(&path).unwrap();
+            store.insert(&first, 0).unwrap();
+            store.insert(&deletion, 0).unwrap();
+            let db = store.db.lock().unwrap();
+            db.execute_batch(
+                "UPDATE events SET kind = 'unknown', channel = NULL WHERE seq = 2;
+                 DROP INDEX events_target;
+                 ALTER TABLE events DROP COLUMN target;",
+            )
+            .unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert!(store.messages("chat", None, 10).unwrap().is_empty());
+        let author = key_hex(&key.public());
+        assert_eq!(store.version_vector().unwrap()[&author], 2);
+        assert!(store.deletion(&author, &first.id).unwrap().is_some());
     }
 }

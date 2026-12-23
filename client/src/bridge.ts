@@ -34,6 +34,17 @@ export interface Bridge {
   messages(channel: string, before?: { ts: number; id: string }, limit?: number): Promise<MessagePage>;
   /** `replies`: ids of up to 5 messages in the same channel. */
   send(channel: string, text: string, replies?: string[]): Promise<Message>;
+  /** Your own messages only. */
+  editMessage(id: string, text: string): Promise<void>;
+  /** Erases one of your own messages for everyone. */
+  deleteMessage(id: string): Promise<void>;
+  pinMessage(id: string, pinned: boolean): Promise<void>;
+  /** Pinned messages, the latest pin first. */
+  pinned(channel: string): Promise<Message[]>;
+  /** A desktop notification, unless the window is in front. */
+  notify(title: string, body: string, channel: string): Promise<boolean>;
+  /** Someone clicked a notification about this channel. */
+  onOpenChannel(handler: (channel: string) => void): Promise<() => void>;
   members(): Promise<Member[]>;
   markRead(channel: string): Promise<void>;
   unread(): Promise<Record<string, number>>;
@@ -129,6 +140,12 @@ async function tauriBridge(): Promise<Bridge> {
     messages: (channel, before, limit) =>
       invoke("messages", { channel, beforeTs: before?.ts ?? null, beforeId: before?.id ?? null, limit: limit ?? 50 }),
     send: (channel, text, replies) => invoke("send", { channel, text, replies: replies ?? [] }),
+    editMessage: (id, text) => invoke("edit_message", { id, text }),
+    deleteMessage: (id) => invoke("delete_message", { id }),
+    pinMessage: (id, pinned) => invoke("pin_message", { id, pinned }),
+    pinned: (channel) => invoke("pinned", { channel }),
+    notify: (title, body, channel) => invoke("notify", { title, body, channel }),
+    onOpenChannel: (handler) => listen<string>("wired-open", (e) => handler(e.payload)),
     members: () => invoke("members"),
     markRead: (channel) => invoke("mark_read", { channel }),
     unread: () => invoke("unread"),

@@ -97,6 +97,26 @@ pub enum Body {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<FileRef>,
     },
+    /// New text for one of the author's own messages. The latest one counts.
+    Edit {
+        channel: String,
+        message: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<String>,
+    },
+    /// Erases one of the author's own messages, and its edits, on every
+    /// member's computer.
+    Delete {
+        channel: String,
+        message: String,
+    },
+    /// Pins a message in its channel, or takes the pin off. Any member can.
+    Pin {
+        channel: String,
+        message: String,
+        pinned: bool,
+    },
     /// A kind from a newer version. Kept and forwarded, not shown.
     #[serde(other)]
     Unknown,
@@ -117,6 +137,9 @@ impl Body {
             Body::OrderChannels { .. } => "order_channels",
             Body::DeleteGroup => "delete_group",
             Body::Avatar { .. } => "avatar",
+            Body::Edit { .. } => "edit",
+            Body::Delete { .. } => "delete",
+            Body::Pin { .. } => "pin",
             Body::Unknown => "unknown",
         }
     }
@@ -126,7 +149,20 @@ impl Body {
             Body::Message { channel, .. }
             | Body::Channel { channel, .. }
             | Body::RenameChannel { channel, .. }
-            | Body::DeleteChannel { channel } => Some(channel),
+            | Body::DeleteChannel { channel }
+            | Body::Edit { channel, .. }
+            | Body::Delete { channel, .. }
+            | Body::Pin { channel, .. } => Some(channel),
+            _ => None,
+        }
+    }
+
+    /// The message an edit, deletion or pin is about.
+    pub fn target(&self) -> Option<&str> {
+        match self {
+            Body::Edit { message, .. }
+            | Body::Delete { message, .. }
+            | Body::Pin { message, .. } => Some(message),
             _ => None,
         }
     }
@@ -207,6 +243,22 @@ fn within_limits(body: &Body) -> bool {
                 && mentions.len() <= MAX_MENTIONS
                 && mentions.iter().all(|m| m.len() <= 64)
         }
+        Body::Edit {
+            channel,
+            message,
+            text,
+            mentions,
+        } => {
+            channel.len() <= 64
+                && message.len() <= 64
+                && text.chars().count() <= MAX_TEXT_CHARS
+                && mentions.len() <= MAX_MENTIONS
+                && mentions.iter().all(|m| m.len() <= 64)
+        }
+        Body::Delete { channel, message }
+        | Body::Pin {
+            channel, message, ..
+        } => channel.len() <= 64 && message.len() <= 64,
         Body::Role { member, .. } => member.len() <= 64,
         Body::DeleteChannel { channel } => channel.len() <= 64,
         Body::OrderChannels { channels } => {

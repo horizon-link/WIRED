@@ -115,6 +115,9 @@ pub struct MessageView {
     pub mentions: Vec<String>,
     /// You're one of them.
     pub mentions_me: bool,
+    /// When the author last changed it, if they did (their clock, unix ms).
+    pub edited: Option<i64>,
+    pub pinned: bool,
 }
 
 /// A message being replied to, as a short quote.
@@ -197,6 +200,15 @@ pub enum NodeEvent {
     Message {
         message: MessageView,
     },
+    /// A message was edited, pinned or unpinned.
+    Changed {
+        message: MessageView,
+    },
+    /// Its author deleted a message.
+    Removed {
+        channel: String,
+        id: String,
+    },
     /// A download started, moved along, finished or failed.
     File {
         hash: String,
@@ -235,7 +247,8 @@ enum Frame {
     },
     Events {
         events: Vec<SignedEvent>,
-        /// Slots erased on purpose (deleted channels). Older apps ignore this.
+        /// Slots erased on purpose (deleted messages and channels). Older apps
+        /// ignore this.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         erased: Vec<ErasedSlot>,
     },
@@ -1053,6 +1066,101 @@ impl Node {
             .ok_or_else(|| anyhow!("You're not a member of this group yet."))
     }
 
+    /// The channel of one of your own messages and how many files it has, to
+    /// edit or delete it.
+    fn own_message(&self, id: &str) -> anyhow::Result<(String, usize)> {
+        let row = self
+            .0
+            .store
+            .message(id)?
+            .ok_or_else(|| anyhow!("That message isn't here anymore."))?;
+        let p = row.event.payload;
+        if p.author != self.0.me {
+            bail!("You can only change your own messages.");
+        }
+        match p.body {
+            Body::Message { channel, files, .. } => Ok((channel, files.len())),
+            _ => bail!("That isn't a message."),
+        }
+    }
+
+    /// Changes the text of one of your messages, for everyone.
+    pub fn edit_message(&self, id: &str, text: &str) -> anyhow::Result<()> {
+        let (channel, files) = self.own_message(id)?;
+        let text = text.trim();
+        if text.is_empty() && files == 0 {
+            bail!("Message is empty.");
+        }
+        if text.chars().count() > MAX_TEXT_CHARS {
+            bail!("Messages can be at most {MAX_TEXT_CHARS} characters.");
+        }
+        let mentions = {
+            let state = self.0.state.lock().unwrap();
+            mentioned(text, &state.members, &self.0.me)
+        };
+        self.0.write(Body::Edit {
+            channel,
+            message: id.into(),
+            text: text.into(),
+            mentions,
+        })?;
+        Ok(())
+    }
+
+    /// Erases one of your messages on everyone's computer. Files that came with
+    /// it stay where they were already downloaded.
+    pub fn delete_message(&self, id: &str) -> anyhow::Result<()> {
+        let (channel, _) = self.own_message(id)?;
+        self.0.write(Body::Delete {
+            channel,
+            message: id.into(),
+        })?;
+        Ok(())
+    }
+
+    /// Pins a message in its channel, or takes the pin off. Any member can.
+    pub fn pin_message(&self, id: &str, pinned: bool) -> anyhow::Result<()> {
+        let row = self
+            .0
+            .store
+            .message(id)?
+            .ok_or_else(|| anyhow!("That message isn't here anymore."))?;
+        let channel = row.event.payload.body.channel().unwrap_or_default();
+        self.require_channel(channel)?;
+        if self.0.view(&row).is_some_and(|m| m.pinned == pinned) {
+            return Ok(());
+        }
+        self.0.write(Body::Pin {
+            channel: channel.into(),
+            message: id.into(),
+            pinned,
+        })?;
+        Ok(())
+    }
+
+    /// A channel's pinned messages, the latest pin first.
+    pub fn pinned(&self, channel: &str) -> anyhow::Result<Vec<MessageView>> {
+        let inner = &self.0;
+        let mut ids: Vec<String> = Vec::new();
+        for row in inner.store.pins_in(channel)? {
+            if let Some(id) = row.event.payload.body.target() {
+                ids.retain(|other| other != id);
+                ids.push(id.to_string());
+            }
+        }
+        let mut out = Vec::new();
+        for id in ids.iter().rev() {
+            if let Some(row) = inner.store.message(id)?
+                && row.event.payload.body.channel() == Some(channel)
+                && let Some(message) = inner.view(&row)
+                && message.pinned
+            {
+                out.push(message);
+            }
+        }
+        Ok(out)
+    }
+
     // --- voice ----------------------------------------------------------------------
 
     /// Joins a voice channel (leaving any other one).
@@ -1728,6 +1836,7 @@ impl Inner {
             .group_id()
             .ok_or_else(|| anyhow!("Join or create a group first."))?;
         let is_message = matches!(body, Body::Message { .. });
+        let about_message = body.target().is_some();
         let payload = Payload {
             v: FORMAT_VERSION,
             group,
@@ -1738,7 +1847,9 @@ impl Inner {
         };
         let event = SignedEvent::create(&self.secret, &payload).verify()?;
         self.store.insert(&event, now_ms())?;
-        if !is_message {
+        if about_message {
+            self.apply_change(&event);
+        } else if !is_message {
             self.reload_state();
             self.emit(NodeEvent::Group);
             self.emit(NodeEvent::Channels);
@@ -1752,43 +1863,95 @@ impl Inner {
         Ok(event)
     }
 
+    /// An edit, deletion or pin just got stored: act on it and tell the UI.
+    fn apply_change(&self, event: &Event) {
+        let Some(id) = event.payload.body.target() else {
+            return;
+        };
+        if let Body::Delete { channel, .. } = &event.payload.body {
+            let author = &event.payload.author;
+            if let Ok(Some(row)) = self.store.message(id)
+                && row.event.payload.author == *author
+                && let Body::Message { files, .. } = &row.event.payload.body
+            {
+                let mut wanted = self.wanted.lock().unwrap();
+                for file in files {
+                    wanted.remove(&file.hash);
+                }
+            }
+            if matches!(self.store.erase_message(author, id), Ok(true)) {
+                self.emit(NodeEvent::Removed {
+                    channel: channel.clone(),
+                    id: id.to_string(),
+                });
+            }
+        } else if let Ok(Some(row)) = self.store.message(id)
+            && let Some(message) = self.view(&row)
+        {
+            self.emit(NodeEvent::Changed { message });
+        }
+    }
+
+    /// A message's text and mentions as they are now, and when they last changed.
+    fn current(&self, row: &StoredEvent) -> Option<(String, Vec<String>, Option<i64>)> {
+        let p = &row.event.payload;
+        let Body::Message { text, mentions, .. } = &p.body else {
+            return None;
+        };
+        if let Ok(Some(edit)) = self.store.latest_edit(&p.author, &row.event.id)
+            && let Body::Edit { text, mentions, .. } = edit.event.payload.body
+        {
+            return Some((text, mentions, Some(edit.event.payload.ts)));
+        }
+        Some((text.clone(), mentions.clone(), None))
+    }
+
     fn view(&self, row: &StoredEvent) -> Option<MessageView> {
         let p = &row.event.payload;
         let Body::Message {
             channel,
-            text,
             files: attached,
             replies,
-            mentions,
+            ..
         } = &p.body
         else {
             return None;
         };
         // Looked up before taking the state lock.
-        let quoted: Vec<(String, Option<StoredEvent>)> = replies
+        let (text, mentions, edited) = self.current(row)?;
+        let quoted: Vec<(String, Option<(StoredEvent, String)>)> = replies
             .iter()
             .take(MAX_REPLIES)
-            .map(|id| (id.clone(), self.store.message(id).ok().flatten()))
+            .map(|id| {
+                let found = self.store.message(id).ok().flatten().and_then(|row| {
+                    let (text, ..) = self.current(&row)?;
+                    Some((row, text))
+                });
+                (id.clone(), found)
+            })
             .collect();
+        let pins = self.store.pins_of(&row.event.id).unwrap_or_default();
         let state = self.state.lock().unwrap();
         let name = state.members.get(&p.author)?.clone();
+        // The last member to pin or unpin it decides.
+        let pinned = pins
+            .iter()
+            .rfind(|pin| state.is_member(&pin.event.payload.author))
+            .is_some_and(|pin| matches!(pin.event.payload.body, Body::Pin { pinned: true, .. }));
         let replies = quoted
             .into_iter()
             .map(|(id, row)| {
-                let found = row.and_then(|row| {
+                let found = row.and_then(|(row, text)| {
                     let q = &row.event.payload;
                     match &q.body {
                         Body::Message {
-                            channel: c,
-                            text,
-                            files,
-                            ..
+                            channel: c, files, ..
                         } if c == channel => {
                             let author = Author {
                                 id: q.author.clone(),
                                 name: state.members.get(&q.author)?.clone(),
                             };
-                            Some((author, quote(text), files.len()))
+                            Some((author, quote(&text), files.len()))
                         }
                         _ => None,
                     }
@@ -1821,7 +1984,7 @@ impl Inner {
                 id: p.author.clone(),
                 name,
             },
-            text: text.clone(),
+            text,
             ts: p.ts,
             received_at: row.received_at,
             late: p.author != self.me && row.received_at - p.ts > LATE_AFTER_MS,
@@ -1830,6 +1993,8 @@ impl Inner {
             replies,
             mentions_me: mentions.contains(&self.me),
             mentions,
+            edited,
+            pinned,
         })
     }
 
@@ -1853,7 +2018,16 @@ impl Inner {
             for (_, row) in rows {
                 match row {
                     Outgoing::Event(e) => events.push(e),
-                    Outgoing::Erased(slot) => erased.push(slot),
+                    Outgoing::Erased(slot) => {
+                        // A deleted message goes with its author's signed
+                        // deletion, which is what makes the peer believe it.
+                        // (Getting that twice does no harm.)
+                        let id = slot.message.as_ref().unwrap_or(&slot.id);
+                        if let Ok(Some(proof)) = self.store.deletion(&slot.author, id) {
+                            events.push(proof.event.signed);
+                        }
+                        erased.push(slot);
+                    }
                 }
             }
             if tx.try_send(Frame::Events { events, erased }).is_err() {
@@ -1884,21 +2058,38 @@ impl Inner {
         let seq = event.payload.seq;
         let erasable = matches!(
             event.payload.body,
-            Body::Message { .. } | Body::Channel { .. } | Body::RenameChannel { .. }
+            Body::Message { .. }
+                | Body::Channel { .. }
+                | Body::RenameChannel { .. }
+                | Body::Edit { .. }
+                | Body::Delete { .. }
+                | Body::Pin { .. }
         );
-        let deleted = erasable
+        let channel_gone = erasable
             && event
                 .payload
                 .body
                 .channel()
                 .is_some_and(|c| self.state.lock().unwrap().deleted_channels.contains(c));
-        // Something from a deleted channel: keep only that the slot exists.
+        // The message (or the one this edits) was deleted by its author, and
+        // this copy of it arrived later.
+        let message_gone = match &event.payload.body {
+            Body::Message { .. } => self.is_deleted(&author, &event.id),
+            Body::Edit { message, .. } => self.is_deleted(&author, message),
+            _ => false,
+        };
+        let deleted = channel_gone || message_gone;
+        // Something that's gone: keep only that the slot exists.
         let fresh = if deleted {
             let slot = ErasedSlot {
                 author: author.clone(),
                 seq,
                 id: event.id.clone(),
                 channel: event.payload.body.channel().unwrap_or_default().to_string(),
+                message: match &event.payload.body {
+                    Body::Edit { message, .. } => Some(message.clone()),
+                    _ => None,
+                },
             };
             matches!(self.store.insert_erased(&slot, now_ms()), Ok(true))
         } else {
@@ -1929,6 +2120,8 @@ impl Inner {
             if let Some(message) = self.view(&row) {
                 self.emit(NodeEvent::Message { message });
             }
+        } else if event.payload.body.target().is_some() {
+            self.apply_change(&event);
         } else {
             if let Body::Avatar { file: Some(file) } = &event.payload.body {
                 self.remember_file(file, &author);
@@ -1948,16 +2141,23 @@ impl Inner {
         self.retry_wanted();
     }
 
-    /// A peer tells us a slot was erased. Only believed for deleted channels,
-    /// and a real event for the same slot always wins over it.
+    /// Whether `author` deleted their message `id`.
+    fn is_deleted(&self, author: &str, id: &str) -> bool {
+        matches!(self.store.deletion(author, id), Ok(Some(_)))
+    }
+
+    /// A peer tells us a slot was erased. Only believed for deleted channels
+    /// and for messages whose author signed a deletion, and a real event for
+    /// the same slot always wins over it.
     fn ingest_erased(&self, slot: ErasedSlot, from: &str) {
-        if !self
+        let channel_gone = self
             .state
             .lock()
             .unwrap()
             .deleted_channels
-            .contains(&slot.channel)
-        {
+            .contains(&slot.channel);
+        let id = slot.message.as_ref().unwrap_or(&slot.id);
+        if !channel_gone && !self.is_deleted(&slot.author, id) {
             return;
         }
         let fresh = matches!(self.store.insert_erased(&slot, now_ms()), Ok(true));

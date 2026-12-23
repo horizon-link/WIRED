@@ -1201,28 +1201,44 @@ textarea.invite-code {
   position: relative;
 }
 
-.reply-button {
+/* What you can do with a message, shown when you hover it. */
+.row-actions {
   position: absolute;
+  z-index: 1;
   top: -10px;
   right: 24px;
-  padding: 1px 8px;
-  font-size: 12px;
-  color: var(--dim);
+  display: flex;
   background: var(--panel);
   border: 1px solid var(--line);
   opacity: 0;
   pointer-events: none;
 }
 
-.row:hover .reply-button,
-.reply-button:focus-visible {
+.row:hover .row-actions,
+.row-actions:focus-within {
   opacity: 1;
   pointer-events: auto;
 }
 
-.reply-button:hover {
+.row-actions button,
+.edit-actions button,
+.pin-actions button {
+  padding: 1px 8px;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.row-actions button:hover,
+.edit-actions button:hover:not(:disabled),
+.pin-actions button:hover {
   color: var(--phosphor);
-  border-color: var(--faint);
+  background: var(--hover-tint);
+}
+
+.row-actions .delete:hover {
+  color: var(--blood-soft);
 }
 
 /* A quoted message above the text, like a thin line pointing up to it. */
@@ -1616,4 +1632,130 @@ ol.md-list {
   max-width: 320px;
   color: var(--dim);
   font-size: 13px;
+}
+
+/* --- editing, deleting and pinning messages ------------------------------------ */
+
+.edited,
+.pinned-mark {
+  margin-left: 8px;
+  color: var(--faint);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.edited {
+  cursor: help;
+}
+
+.pinned-mark {
+  color: var(--signal);
+}
+
+.edit-box textarea {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  resize: none;
+  font: inherit;
+  line-height: inherit;
+}
+
+.edit-actions {
+  display: flex;
+  gap: 4px;
+  margin: 2px 0 4px;
+}
+
+/* The message inside the "Delete message" window. */
+.quoted-message {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  padding: 8px 0;
+}
+
+.quoted-message .row,
+.pins-panel .row {
+  display: block;
+  margin: 0;
+  padding: 0 12px;
+  background: none;
+  box-shadow: none;
+}
+
+.quoted-message .row .avatar,
+.pins-panel .row .avatar {
+  display: none;
+}
+
+.quoted-message .row time,
+.pins-panel .row time {
+  display: inline;
+  float: right;
+  visibility: visible;
+}
+
+.quoted-message .row .author,
+.pins-panel .row .author {
+  display: inline;
+  text-align: left;
+}
+
+.pins-panel .pinned-mark {
+  display: none;
+}
+
+/* The panel hangs over the messages below. */
+.room > .room-head {
+  position: relative;
+  z-index: 10;
+}
+
+.pins {
+  position: relative;
+  align-self: center;
+  margin-left: auto;
+}
+
+.pins > .ghost {
+  padding: 4px 12px;
+  font-size: 13px;
+}
+
+.pins-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(440px, calc(100vw - 48px));
+  max-height: min(520px, 70vh);
+  overflow: auto;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--void) 60%, transparent);
+}
+
+.pins-panel > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pins-panel > ul > li {
+  padding: 10px 0 6px;
+}
+
+.pins-panel > ul > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.pins-panel > .field-hint {
+  margin: 0;
+  padding: 12px;
+}
+
+.pin-actions {
+  display: flex;
+  gap: 4px;
+  padding: 4px 4px 0;
 }

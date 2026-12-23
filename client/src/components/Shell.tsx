@@ -5,14 +5,17 @@ import { initialState, reducer } from "../state";
 import { expireTyping, startTyping, stopTyping, typingText, type Typing } from "../lib/typing";
 import { MAX_REPLIES, type Channel, type Member, type Message, type Status } from "../types";
 import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
-import { avatarHue } from "../lib/appearance";
+import { avatarHue, currentAppearance } from "../lib/appearance";
+import { gatherer, noticeFor, wantsNotice } from "../lib/notify";
 import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, ProfileDialog } from "./AdminDialogs";
 import { BridgeContext, MembersContext, PersonContext, useAppearance } from "../lib/context";
 import { MutedForMe, PersonCard } from "./PersonCard";
 import { Composer } from "./Composer";
 import { Wires } from "./Wires";
-import { MessageList } from "./MessageList";
+import { DeleteMessageDialog } from "./MessageDialogs";
+import { jumpTo, MessageList, type MessageActions } from "./MessageList";
 import { Missed } from "./Missed";
+import { Pins } from "./Pins";
 import { SettingsDialog } from "./SettingsDialog";
 import { HeadphonesIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
 import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
@@ -51,6 +54,9 @@ export function Shell({ bridge, status }: Props) {
   const [replying, setReplying] = useState<Record<string, Message[]>>({});
   const replyingNow = useRef(replying);
   replyingNow.current = replying;
+  const [pins, setPins] = useState<Message[]>([]);
+  const [editingMessage, setEditingMessage] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Message | null>(null);
   const openPerson = useCallback((id: string, anchor: HTMLElement) => {
     setPerson((open) => (open?.id === id && open.anchor === anchor ? null : { id, anchor }));
   }, []);
@@ -85,6 +91,18 @@ export function Shell({ bridge, status }: Props) {
     return view?.kind === "channel" && view.id === channel && !document.hidden;
   }, []);
 
+  const loadPins = useCallback(
+    (channel: string) =>
+      bridge
+        .pinned(channel)
+        .then((list) => {
+          const view = live.current.view;
+          if (view?.kind === "channel" && view.id === channel) setPins(list);
+        })
+        .catch(() => undefined),
+    [bridge],
+  );
+
   const seen = useCallback((channel: string) => bridge.markRead(channel).then(loadUnread), [bridge, loadUnread]);
 
   // --- initial load and live events ---------------------------------------------
@@ -96,6 +114,10 @@ export function Shell({ bridge, status }: Props) {
     loadUnread().then(loadChannels);
     loadMembers();
     loadVoice();
+    const notices = gatherer((messages) => {
+      const notice = noticeFor(messages, live.current.channels);
+      if (notice) bridge.notify(notice.title, notice.body, notice.channel).catch(() => undefined);
+    });
     const unlisten = bridge.onEvent((event) => {
       dispatch({ type: "event", event });
       if (event.type === "channels") loadChannels().then(loadVoice);
@@ -106,7 +128,28 @@ export function Shell({ bridge, status }: Props) {
         setTyping((t) => stopTyping(t, event.message.channel, event.message.author.id));
         if (isActive(event.message.channel)) seen(event.message.channel);
         else loadUnread();
+        if (wantsNotice(currentAppearance().notify, event.message)) notices.add(event.message);
+        if (event.message.pinned) loadPins(event.message.channel);
       }
+      if (event.type === "changed") {
+        loadPins(event.message.channel);
+        loadUnread(); // refreshes "While you were away"
+      }
+      if (event.type === "removed") {
+        const { channel, id } = event;
+        notices.drop(id);
+        loadPins(channel);
+        loadUnread();
+        setEditingMessage((open) => (open === id ? null : open));
+        setReplying((all) =>
+          all[channel]?.some((m) => m.id === id)
+            ? { ...all, [channel]: all[channel].filter((m) => m.id !== id) }
+            : all,
+        );
+      }
+    });
+    const openChannel = bridge.onOpenChannel((id) => {
+      if (live.current.channels.some((c) => c.id === id && !c.voice)) dispatch({ type: "open", channelId: id });
     });
     const onVisible = () => {
       const view = live.current.view;
@@ -115,9 +158,17 @@ export function Shell({ bridge, status }: Props) {
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       unlisten.then((stop) => stop());
+      openChannel.then((stop) => stop());
+      notices.stop();
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [bridge, loadChannels, loadMembers, loadUnread, loadVoice, isActive, seen]);
+  }, [bridge, loadChannels, loadMembers, loadUnread, loadVoice, loadPins, isActive, seen]);
+
+  useEffect(() => {
+    setPins([]);
+    setEditingMessage(null);
+    if (activeId) loadPins(activeId);
+  }, [activeId, loadPins]);
 
   useEffect(() => {
     bridge
@@ -182,6 +233,53 @@ export function Shell({ bridge, status }: Props) {
     } finally {
       setLoadingOlder(false);
     }
+  }
+
+  /** Scrolls to a message, loading older ones until it's there. */
+  async function goTo(message: Message): Promise<boolean> {
+    const channel = message.channel;
+    const here = () => {
+      const view = live.current.view;
+      return view?.kind === "channel" && view.id === channel;
+    };
+    for (let pages = 0; pages < 10; pages++) {
+      if (jumpTo(message.id)) return true;
+      const oldest = (live.current.messages[channel] ?? []).find((m) => !m.system);
+      if (!here() || !oldest || !live.current.hasMore[channel]) return false;
+      const page = await bridge.messages(channel, { ts: oldest.ts, id: oldest.id }, 100);
+      dispatch({ type: "history", channelId: channel, page, mode: "older" });
+      await new Promise((done) => setTimeout(done, 50)); // let the list draw them
+    }
+    return jumpTo(message.id);
+  }
+
+  const messageActions: MessageActions = {
+    onReply: addReply,
+    onPin: (m) => {
+      bridge.pinMessage(m.id, !m.pinned).catch((err) => say(errorText(err)));
+    },
+    onEdit: (m) => setEditingMessage(m.id),
+    onDelete: setDeleting,
+    editing: editingMessage,
+    onSaveEdit: (m, text) => {
+      bridge
+        .editMessage(m.id, text)
+        .then(doneEditing)
+        .catch((err) => say(errorText(err)));
+    },
+    onCancelEdit: doneEditing,
+  };
+
+  function doneEditing() {
+    setEditingMessage(null);
+    document.getElementById("composer-input")?.focus();
+  }
+
+  function editLast() {
+    if (!activeId) return;
+    const mine = (state.messages[activeId] ?? []).filter((m) => m.mine && !m.system);
+    const last = mine[mine.length - 1];
+    if (last) setEditingMessage(last.id);
   }
 
   // --- unread count in the window title --------------------------------------------
@@ -657,6 +755,7 @@ export function Shell({ bridge, status }: Props) {
                     <span className="hash">#</span>
                     {active.name}
                   </h1>
+                  <Pins key={active.id} pins={pins} onUnpin={messageActions.onPin} onGoTo={goTo} />
                 </header>
 
                 {onlineOthers.length === 0 && others.length > 0 && (
@@ -674,7 +773,7 @@ export function Shell({ bridge, status }: Props) {
                   loaded={state.loaded[active.id] ?? false}
                   loadingOlder={loadingOlder}
                   onLoadOlder={loadOlder}
-                  onReply={addReply}
+                  actions={messageActions}
                 />
 
                 <Composer
@@ -690,6 +789,7 @@ export function Shell({ bridge, status }: Props) {
                   onRemoveReply={(id) => setReplies(active.id, (replying[active.id] ?? []).filter((m) => m.id !== id))}
                   onClearReplies={() => setReplies(active.id, [])}
                   members={state.members}
+                  onEditLast={editLast}
                 />
                 <div className="typing" aria-live="polite">
                   {typingText(
@@ -727,6 +827,7 @@ export function Shell({ bridge, status }: Props) {
             )}
           </aside>
 
+          {deleting && <DeleteMessageDialog bridge={bridge} message={deleting} onClose={() => setDeleting(null)} />}
           {dialog === "channel" && (
             <NewChannelDialog
               bridge={bridge}

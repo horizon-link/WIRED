@@ -23,6 +23,8 @@ interface Props {
   onClearReplies: () => void;
   /** For @mention suggestions. */
   members: Member[];
+  /** Arrow up in an empty box: edit your last message. */
+  onEditLast: () => void;
 }
 
 /** "@query" right before the caret, if the user is typing a mention. */
@@ -49,6 +51,7 @@ export function Composer({
   onRemoveReply,
   onClearReplies,
   members,
+  onEditLast,
 }: Props) {
   const [text, setText] = useState("");
   const [suggest, setSuggest] = useState<Suggest | null>(null);
@@ -136,6 +139,11 @@ export function Composer({
     if (event.key === "Escape" && replies.length > 0) {
       event.preventDefault();
       onClearReplies();
+      return;
+    }
+    if (event.key === "ArrowUp" && !text) {
+      event.preventDefault();
+      onEditLast();
       return;
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {

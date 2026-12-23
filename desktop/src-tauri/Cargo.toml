@@ -48,7 +48,14 @@ wired-core = { path = "../../core" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
 
+# Desktop notifications.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+zbus = "5"
+
 [target.'cfg(windows)'.dependencies]
+# Desktop notifications.
+tauri-winrt-notification = "0.8"
 # A plain Windows message box when WIRED can't open its window.
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation"] }
 

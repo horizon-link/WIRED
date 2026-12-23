@@ -97,6 +97,32 @@ function withFile(state: ChatState, e: Extract<NodeEvent, { type: "file" }>): Ch
   return changed ? { ...state, messages } : state;
 }
 
+/** An edit or a pin: update the message, and the quotes of it. */
+function withChanged(state: ChatState, m: Message): ChatState {
+  const list = state.messages[m.channel];
+  if (!list) return state;
+  const next = list.map((x) => {
+    if (x.id === m.id) return { ...m, files: x.files };
+    if (!x.replies?.some((r) => r.id === m.id)) return x;
+    return { ...x, replies: x.replies.map((r) => (r.id === m.id ? { ...r, text: m.text } : r)) };
+  });
+  return { ...state, messages: { ...state.messages, [m.channel]: next } };
+}
+
+/** A deletion: the message goes, and quotes of it say it isn't available. */
+function withRemoved(state: ChatState, channel: string, id: string): ChatState {
+  const list = state.messages[channel];
+  if (!list) return state;
+  const next = list
+    .filter((x) => x.id !== id)
+    .map((x) =>
+      x.replies?.some((r) => r.id === id)
+        ? { ...x, replies: x.replies.map((r) => (r.id === id ? { id, author: null, text: "", files: 0 } : r)) }
+        : x,
+    );
+  return { ...state, messages: { ...state.messages, [channel]: next } };
+}
+
 export function reducer(state: ChatState, action: Action): ChatState {
   switch (action.type) {
     case "status":
@@ -163,6 +189,8 @@ export function reducer(state: ChatState, action: Action): ChatState {
 
     case "event": {
       if (action.event.type === "file") return withFile(state, action.event);
+      if (action.event.type === "changed") return withChanged(state, action.event.message);
+      if (action.event.type === "removed") return withRemoved(state, action.event.channel, action.event.id);
       if (action.event.type !== "message") return state;
       const m = action.event.message;
       const list = state.messages[m.channel];

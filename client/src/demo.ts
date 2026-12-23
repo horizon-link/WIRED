@@ -274,6 +274,7 @@ export function demoBridge(preset: string | null): Bridge {
     messages.push({ ...reply, mentions: members.filter((x) => x.me).map((x) => x.id), mentions_me: true });
   }
 
+  let pins: string[] = [];
   const unread = () => {
     const counts: Record<string, number> = {};
     for (const m of messages) {
@@ -342,6 +343,31 @@ export function demoBridge(preset: string | null): Bridge {
       emit({ type: "message", message: m });
       return m;
     },
+    editMessage: async (id, text) => {
+      const i = messages.findIndex((m) => m.id === id);
+      const m = messages[i];
+      messages[i] = { ...withReplies({ ...m, text }), replies: m.replies, edited: Date.now() };
+      emit({ type: "changed", message: messages[i] });
+    },
+    deleteMessage: async (id) => {
+      const i = messages.findIndex((m) => m.id === id);
+      const [gone] = messages.splice(i, 1);
+      pins = pins.filter((p) => p !== id);
+      emit({ type: "removed", channel: gone.channel, id });
+    },
+    pinMessage: async (id, pinned) => {
+      const i = messages.findIndex((m) => m.id === id);
+      messages[i] = { ...messages[i], pinned };
+      pins = pinned ? [id, ...pins] : pins.filter((p) => p !== id);
+      emit({ type: "changed", message: messages[i] });
+    },
+    pinned: async (channel) =>
+      pins.map((id) => messages.find((m) => m.id === id)!).filter((m) => m.channel === channel),
+    notify: async (title, body) => {
+      console.info(`notification: ${title} | ${body}`);
+      return true;
+    },
+    onOpenChannel: async () => () => undefined,
     members: async () => members,
     markRead: async (channel) => {
       read[channel] = seq;

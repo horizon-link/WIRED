@@ -46,6 +46,9 @@ export interface Message {
   /** Keys of the members mentioned with @name. */
   mentions?: string[];
   mentions_me?: boolean;
+  /** When its author last changed it, unix ms. */
+  edited?: number | null;
+  pinned?: boolean;
 }
 
 /** A message being replied to, as a short quote. */
@@ -109,6 +112,8 @@ export interface Member {
 
 export type NodeEvent =
   | { type: "message"; message: Message }
+  | { type: "changed"; message: Message }
+  | { type: "removed"; channel: string; id: string }
   | { type: "file"; hash: string; state: FileState; have: number; size: number; error: string | null }
   | { type: "group" }
   | { type: "channels" }
