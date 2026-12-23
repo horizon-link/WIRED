@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-23
+
 ### Added
 
 - Edit and delete your own messages. Hover one for the buttons, or press the up arrow in an empty box to edit your last one. Deleting erases it on everyone's computer.
