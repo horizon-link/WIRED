@@ -399,16 +399,18 @@ impl Store {
             .pop())
     }
 
-    /// Messages that came with files, in one channel or everywhere.
+    /// Messages that came with files, in one channel or everywhere, from one
+    /// author or everyone.
     pub fn messages_with_files(
         &self,
         channel: Option<&str>,
+        author: Option<&str>,
     ) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
             "SELECT rid, payload, sig, received_at FROM events
              WHERE kind = 'message' AND (?1 IS NULL OR channel = ?1)
-             AND payload LIKE '%\"files\":[%' ORDER BY ts, id",
-            params![channel],
+             AND (?2 IS NULL OR author = ?2) AND payload LIKE '%\"files\":[%' ORDER BY ts, id",
+            params![channel, author],
         )
     }
 

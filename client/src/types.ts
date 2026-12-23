@@ -79,6 +79,21 @@ export interface FileView {
   error?: string | null;
 }
 
+/** Which files download by themselves: up to 10 MB, only pictures up to that, or none. */
+export type AutoDownload = "small" | "pictures" | "nothing";
+
+export interface FileSettings {
+  auto: AutoDownload;
+  /** The most downloads may take up, in bytes. Null: no limit. */
+  limit: number | null;
+}
+
+/** Space used in WIRED's folder, in bytes. */
+export interface Storage {
+  downloads: number;
+  sent: number;
+}
+
 export interface LinkPreview {
   url: string;
   site: string;

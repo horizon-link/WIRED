@@ -9,7 +9,7 @@ pub mod node;
 pub mod state;
 pub mod store;
 
-pub use files::FileRef;
+pub use files::{AutoDownload, FileRef, FileSettings, Storage};
 pub use node::{
     Author, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options, ReplyView, Status,
     VoiceMember, VoicePacket, VoicePresence, VoiceState, now_ms, restore_identity,

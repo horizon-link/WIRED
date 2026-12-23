@@ -267,6 +267,33 @@ pub async fn save_file(
 }
 
 #[tauri::command]
+pub async fn file_settings(state: State<'_, AppState>) -> Res<wired_core::FileSettings> {
+    Ok(node(&state).await.file_settings())
+}
+
+#[tauri::command]
+pub async fn set_file_settings(
+    state: State<'_, AppState>,
+    settings: wired_core::FileSettings,
+) -> Res<()> {
+    node(&state)
+        .await
+        .set_file_settings(settings)
+        .map_err(|e| format!("Couldn't save that: {e}"))
+}
+
+#[tauri::command]
+pub async fn storage(state: State<'_, AppState>) -> Res<wired_core::Storage> {
+    Ok(node(&state).await.storage())
+}
+
+#[tauri::command]
+pub async fn clear_downloads(state: State<'_, AppState>) -> Res<()> {
+    node(&state).await.clear_downloads();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn open_files_folder(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
     let dir = node(&state).await.files_dir();
     app.opener()

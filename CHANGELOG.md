@@ -5,6 +5,11 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Settings has a Files tab. Choose what downloads by itself (up to 10 MB, only pictures or nothing) and how much space downloads may take. When it's full, the oldest downloads are removed. Files you sent stay.
+- See how much space WIRED uses, and remove all downloads at once.
+
 ## [0.10.1] - 2026-12-23
 
 ### Changed

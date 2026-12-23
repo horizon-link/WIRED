@@ -37,8 +37,8 @@ use crate::{
         MAX_REPLIES, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex, parse_key,
     },
     files::{
-        self, ALPN_FILES, AUTO_DOWNLOAD, COPY_LIMIT, Fetched, FileRef, FileStore,
-        MAX_FILES_PER_MESSAGE, Request,
+        self, ALPN_FILES, COPY_LIMIT, Fetched, FileRef, FileSettings, FileStore,
+        MAX_FILES_PER_MESSAGE, Request, Storage,
     },
     state::{ChannelInfo, GroupInfo, GroupState, token_hash},
     store::{ErasedSlot, Outgoing, Store, StoredEvent},
@@ -454,6 +454,9 @@ pub struct Inner {
     voice_in: Mutex<Option<mpsc::Sender<VoicePacket>>>,
     /// When we last said we're typing, per channel.
     typing_sent: Mutex<HashMap<String, std::time::Instant>>,
+    /// Kept in a file of its own, so it outlives a deleted group.
+    file_settings: Mutex<FileSettings>,
+    file_settings_path: std::path::PathBuf,
 }
 
 /// What we know about a file from the message that brought it.
@@ -522,6 +525,11 @@ impl Node {
 
         let (events, _) = broadcast::channel(1024);
         let files = FileStore::new(dir.join("files"))?;
+        let file_settings_path = dir.join("files.json");
+        let file_settings = fs::read_to_string(&file_settings_path)
+            .ok()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
         let inner = Arc::new_cyclic(|this| Inner {
             this: this.clone(),
             me: key_hex(&secret.public()),
@@ -539,6 +547,8 @@ impl Node {
             files,
             voice: Mutex::new(VoicePresence::default()),
             typing_sent: Mutex::new(HashMap::new()),
+            file_settings: Mutex::new(file_settings),
+            file_settings_path,
             voice_until: Mutex::new(None),
             voice_in: Mutex::new(None),
             downloading: Mutex::new(HashMap::new()),
@@ -546,6 +556,8 @@ impl Node {
         });
         inner.reload_state();
         inner.sweep_files();
+        inner.keep_what_was_there();
+        inner.make_room();
 
         let router = Router::builder(endpoint)
             .accept(ALPN, Handler(Arc::downgrade(&inner)))
@@ -1286,6 +1298,38 @@ impl Node {
         self.0.files.dir().to_path_buf()
     }
 
+    pub fn file_settings(&self) -> FileSettings {
+        self.0.file_settings.lock().unwrap().clone()
+    }
+
+    /// Changes how this computer keeps files. A lower limit applies right away.
+    pub fn set_file_settings(&self, settings: FileSettings) -> anyhow::Result<()> {
+        let json = serde_json::to_string(&settings)?;
+        fs::write(&self.0.file_settings_path, json)?;
+        *self.0.file_settings.lock().unwrap() = settings;
+        self.0.make_room();
+        Ok(())
+    }
+
+    /// How much space WIRED's folder takes up.
+    pub fn storage(&self) -> Storage {
+        let (downloads, sent) = self.0.stored();
+        let sum = |list: &[Stored]| list.iter().map(|f| f.size).sum();
+        Storage {
+            downloads: sum(&downloads),
+            sent: sum(&sent),
+        }
+    }
+
+    /// Removes everything downloaded. It can be downloaded again while someone
+    /// still has it.
+    pub fn clear_downloads(&self) {
+        let (downloads, _) = self.0.stored();
+        for file in downloads {
+            self.0.drop_download(&file.hash);
+        }
+    }
+
     /// The start of a text file (for code previews).
     pub fn file_head(&self, hash: &str, max: usize) -> anyhow::Result<Option<String>> {
         let path = self
@@ -1521,7 +1565,11 @@ impl Inner {
             return;
         }
         let mut used: HashMap<String, KnownFile> = HashMap::new();
-        for row in self.store.messages_with_files(None).unwrap_or_default() {
+        for row in self
+            .store
+            .messages_with_files(None, None)
+            .unwrap_or_default()
+        {
             let p = row.event.payload;
             if let Body::Message { files, .. } = p.body {
                 for file in files {
@@ -1550,6 +1598,88 @@ impl Inner {
             self.files.remove(&hash);
         }
         let _ = self.store.flush();
+    }
+
+    /// What's in the folder: downloads (oldest first) and files we sent.
+    /// Profile pictures are left out; they're tiny and always kept.
+    fn stored(&self) -> (Vec<Stored>, Vec<Stored>) {
+        let mut mine = HashSet::new();
+        for row in self
+            .store
+            .messages_with_files(None, Some(&self.me))
+            .unwrap_or_default()
+        {
+            if let Body::Message { files, .. } = row.event.payload.body {
+                mine.extend(files.into_iter().map(|f| f.hash));
+            }
+        }
+        let pictures: HashSet<String> = {
+            let state = self.state.lock().unwrap();
+            state.avatars.values().map(|f| f.hash.clone()).collect()
+        };
+        let (mut downloads, mut sent) = (Vec::new(), Vec::new());
+        for (hash, size, finished) in self.files.list() {
+            let file = Stored {
+                finished,
+                hash,
+                size,
+            };
+            if mine.contains(&file.hash) {
+                sent.push(file);
+            } else if !pictures.contains(&file.hash) && self.known_file(&file.hash).is_some() {
+                downloads.push(file);
+            }
+        }
+        downloads.sort();
+        (downloads, sent)
+    }
+
+    /// Before 0.11 there was no limit. If more than the default is already
+    /// here, updating shouldn't remove any of it: start without a limit.
+    fn keep_what_was_there(&self) {
+        if self.file_settings_path.exists() {
+            return;
+        }
+        let limit = FileSettings::default().limit.unwrap_or(u64::MAX);
+        if self.files.list().iter().map(|f| f.1).sum::<u64>() <= limit {
+            return;
+        }
+        let mut settings = self.file_settings.lock().unwrap();
+        settings.limit = None;
+        if let Ok(json) = serde_json::to_string(&*settings) {
+            let _ = fs::write(&self.file_settings_path, json);
+        }
+    }
+
+    /// Removes the oldest downloads until they fit the limit. A single file
+    /// bigger than the limit was asked for on purpose: it stays, and doesn't
+    /// push the others out.
+    fn make_room(&self) {
+        let Some(limit) = self.file_settings.lock().unwrap().limit else {
+            return;
+        };
+        // Usually everything fits, and there's no need to look further.
+        if self.files.list().iter().map(|f| f.1).sum::<u64>() <= limit {
+            return;
+        }
+        let (mut downloads, _) = self.stored();
+        downloads.retain(|f| f.size <= limit);
+        let mut total: u64 = downloads.iter().map(|f| f.size).sum();
+        for file in downloads {
+            if total <= limit {
+                break;
+            }
+            total -= file.size;
+            self.drop_download(&file.hash);
+        }
+    }
+
+    /// Removes a downloaded file; its message offers to download it again.
+    fn drop_download(&self, hash: &str) {
+        self.files.remove(hash);
+        if let Some(known) = self.known_file(hash) {
+            self.emit_file(&known.file, None);
+        }
     }
 
     /// On startup: erases files nothing uses anymore, like those an older
@@ -1708,6 +1838,7 @@ impl Inner {
             if done {
                 self.wanted.lock().unwrap().remove(&file.hash);
                 self.emit_file(&file, None);
+                self.make_room();
             } else {
                 // Stays wanted; tried again when someone connects.
                 self.emit_file(&file, error);
@@ -1898,7 +2029,7 @@ impl Inner {
         for channel in &state.deleted_channels {
             for row in self
                 .store
-                .messages_with_files(Some(channel))
+                .messages_with_files(Some(channel), None)
                 .unwrap_or_default()
             {
                 if let Body::Message { files, .. } = row.event.payload.body {
@@ -2202,9 +2333,10 @@ impl Inner {
             files: attached, ..
         } = &event.payload.body
         {
+            let auto = self.file_settings.lock().unwrap().auto;
             for file in attached {
                 self.remember_file(file, &author);
-                if file.size <= AUTO_DOWNLOAD && self.local_file(&file.hash).is_none() {
+                if auto.wants(file) && self.local_file(&file.hash).is_none() {
                     self.wanted.lock().unwrap().insert(file.hash.clone());
                 }
             }
@@ -2598,6 +2730,14 @@ impl Inner {
         conn.close(0u32.into(), b"bye");
         result
     }
+}
+
+/// A complete file in WIRED's folder. Sorts by when it was finished.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Stored {
+    finished: std::time::SystemTime,
+    hash: String,
+    size: u64,
 }
 
 /// The start of a message's text on one line, for reply quotes.

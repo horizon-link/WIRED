@@ -988,3 +988,95 @@ async fn anyone_can_pin_and_unpin() {
     a.delete_message(&two.id).unwrap();
     until("a deleted message isn't pinned", || pins(&b).is_empty()).await;
 }
+
+fn keep(auto: wired_core::AutoDownload, limit: Option<u64>) -> wired_core::FileSettings {
+    wired_core::FileSettings { auto, limit }
+}
+
+#[tokio::test]
+async fn each_person_chooses_what_downloads_by_itself() {
+    use wired_core::{AutoDownload, node::FileState};
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    b.set_file_settings(keep(AutoDownload::Pictures, None))
+        .unwrap();
+    let send = |name: &str, bytes: &[u8]| {
+        let sent = a.send_bytes(&chat(&a), "", name, bytes, &[]).unwrap();
+        sent.files[0].hash.clone()
+    };
+    let text = send("notes.txt", b"some notes");
+    let picture = send("cat.png", b"a cat");
+    until("the picture arrives", || b.file_path(&picture).is_some()).await;
+    assert_eq!(file_state(&b, &text), Some(FileState::Remote));
+
+    b.set_file_settings(keep(AutoDownload::Nothing, None))
+        .unwrap();
+    let dog = send("dog.png", b"a dog");
+    a.send(&chat(&a), "sent").unwrap();
+    until("b is up to date", || {
+        texts(&b).last().is_some_and(|t| t == "sent")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(file_state(&b, &dog), Some(FileState::Remote));
+    // Asking still works, and the choice survives a restart.
+    b.download(&dog).unwrap();
+    until("it comes when asked", || b.file_path(&dog).is_some()).await;
+    b.shutdown().await;
+    let b = open(db.path()).await;
+    assert_eq!(b.file_settings().auto, AutoDownload::Nothing);
+}
+
+#[tokio::test]
+async fn old_downloads_make_room_but_sent_files_stay() {
+    use wired_core::{AutoDownload, node::FileState};
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    b.set_file_settings(keep(AutoDownload::Small, Some(2500)))
+        .unwrap();
+    let mine = b.send_bytes(&chat(&b), "", "mine.bin", &[9; 5000], &[]);
+    let mine = mine.unwrap().files[0].hash.clone();
+
+    let mut sent = Vec::new();
+    for n in 1..=3u8 {
+        let file = a.send_bytes(&chat(&a), "", "f.bin", &[n; 1000], &[]);
+        let hash = file.unwrap().files[0].hash.clone();
+        until("it arrives", || b.file_path(&hash).is_some()).await;
+        sent.push(hash);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    until("the oldest makes room", || b.file_path(&sent[0]).is_none()).await;
+    assert_eq!(file_state(&b, &sent[0]), Some(FileState::Remote));
+    assert!(b.file_path(&sent[1]).is_some() && b.file_path(&sent[2]).is_some());
+    assert!(b.file_path(&mine).is_some());
+    assert_eq!(b.storage().downloads, 2000);
+    assert_eq!(b.storage().sent, 5000);
+
+    // Something bigger than the whole limit stays, and pushes nothing out.
+    let big = a.send_bytes(&chat(&a), "", "big.bin", &[7; 4000], &[]);
+    let big = big.unwrap().files[0].hash.clone();
+    until("the big one arrives", || b.file_path(&big).is_some()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(b.file_path(&big).is_some() && b.file_path(&sent[1]).is_some());
+
+    // The removed one can come back.
+    b.download(&sent[0]).unwrap();
+    until("it downloads again", || b.file_path(&sent[0]).is_some()).await;
+
+    b.clear_downloads();
+    assert_eq!(b.storage().downloads, 0);
+    assert!(b.file_path(&mine).is_some());
+}
+
+#[tokio::test]
+async fn a_full_folder_from_before_the_limit_is_left_alone() {
+    let dir = TempDir::new().unwrap();
+    let a = open(dir.path()).await;
+    let files = a.files_dir();
+    a.shutdown().await;
+    // Takes no real space: only its size matters.
+    let big = std::fs::File::create(files.join("a".repeat(64))).unwrap();
+    big.set_len(3 * 1024 * 1024 * 1024).unwrap();
+    let a = open(dir.path()).await;
+    assert_eq!(a.file_settings().limit, None);
+}

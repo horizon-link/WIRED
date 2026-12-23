@@ -3,11 +3,13 @@ import type {
   Channel,
   DeviceList,
   GroupInfo,
+  FileSettings,
   LinkPreview,
   Member,
   Message,
   MessagePage,
   NodeEvent,
+  Storage,
   Status,
   UpdateInfo,
   VoiceLevels,
@@ -84,6 +86,11 @@ export interface Bridge {
   /** Asks where to save. False if cancelled. */
   saveFile(hash: string, name: string): Promise<boolean>;
   openFilesFolder(): Promise<void>;
+  fileSettings(): Promise<FileSettings>;
+  setFileSettings(settings: FileSettings): Promise<void>;
+  storage(): Promise<Storage>;
+  /** Removes downloads, not files you sent. */
+  clearDownloads(): Promise<void>;
   linkPreview(url: string): Promise<LinkPreview | null>;
   backgroundUrl(): Promise<string | null>;
   /** Lets the person choose a background picture. Null if cancelled. */
@@ -182,6 +189,10 @@ async function tauriBridge(): Promise<Bridge> {
     openFile: (hash, name) => invoke("open_file", { hash, name }),
     saveFile: (hash, name) => invoke("save_file", { hash, name }),
     openFilesFolder: () => invoke("open_files_folder"),
+    fileSettings: () => invoke("file_settings"),
+    setFileSettings: (settings) => invoke("set_file_settings", { settings }),
+    storage: () => invoke("storage"),
+    clearDownloads: () => invoke("clear_downloads"),
     linkPreview: (url) => invoke("link_preview", { url }),
     backgroundUrl: async () => asUrl(await invoke<string | null>("background_path")),
     pickBackground: async () => asUrl(await invoke<string | null>("pick_background")),

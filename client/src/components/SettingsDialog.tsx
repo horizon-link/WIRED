@@ -5,6 +5,7 @@ import { useAppearance } from "../lib/context";
 import type { UpdateInfo } from "../types";
 import { AppearancePanel } from "./AppearancePanel";
 import { Dialog } from "./Dialog";
+import { FilesPanel } from "./FilesPanel";
 import { UpdateRow } from "./UpdateRow";
 import { VoicePanel } from "./VoicePanel";
 
@@ -25,7 +26,7 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
   const [update, setUpdate] = useState<UpdateInfo | null>(known);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"general" | "appearance" | "voice">("general");
+  const [tab, setTab] = useState<"general" | "appearance" | "voice" | "files">("general");
 
   useEffect(() => {
     let live = true;
@@ -74,12 +75,17 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
         <button role="tab" type="button" className="tab" aria-selected={tab === "voice"} onClick={() => setTab("voice")}>
           Voice
         </button>
+        <button role="tab" type="button" className="tab" aria-selected={tab === "files"} onClick={() => setTab("files")}>
+          Files
+        </button>
       </div>
 
       {tab === "appearance" ? (
         <AppearancePanel bridge={bridge} />
       ) : tab === "voice" ? (
         <VoicePanel bridge={bridge} inCall={inCall} />
+      ) : tab === "files" ? (
+        <FilesPanel bridge={bridge} />
       ) : (
         <>
           <section className="settings-section" aria-labelledby="settings-version">
@@ -92,16 +98,6 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
           </section>
 
           <NotificationsChoice bridge={bridge} />
-
-          <section className="settings-section" aria-labelledby="settings-files">
-            <h3 id="settings-files">Files</h3>
-            <div className="settings-actions">
-              <button type="button" className="ghost" onClick={() => bridge.openFilesFolder().catch(() => undefined)}>
-                Open files folder
-              </button>
-            </div>
-            <LinkPreviewsToggle bridge={bridge} />
-          </section>
 
           <section className="settings-section" aria-labelledby="settings-key">
             <h3 id="settings-key">Your key</h3>
@@ -185,26 +181,5 @@ function NotificationsChoice({ bridge }: { bridge: Bridge }) {
       </div>
       <p className="field-hint">Shown while WIRED is open but not in front.</p>
     </section>
-  );
-}
-
-function LinkPreviewsToggle({ bridge }: { bridge: Bridge }) {
-  const look = useAppearance();
-  return (
-    <label className="check">
-      <input
-        type="checkbox"
-        checked={look.linkPreviews}
-        onChange={(e) => {
-          const next = { ...look, linkPreviews: e.target.checked };
-          applyAppearance(next);
-          bridge.saveAppearance(JSON.stringify(next)).catch(() => undefined);
-        }}
-      />
-      <span>
-        Show link previews
-        <span className="field-hint block">Fetches the title and picture of links. The site sees your IP address.</span>
-      </span>
-    </label>
   );
 }

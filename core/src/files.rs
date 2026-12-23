@@ -58,6 +58,55 @@ impl FileRef {
     }
 }
 
+/// Which files download by themselves when a message arrives.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoDownload {
+    /// Everything up to [`AUTO_DOWNLOAD`].
+    #[default]
+    Small,
+    /// Pictures up to [`AUTO_DOWNLOAD`].
+    Pictures,
+    Nothing,
+}
+
+impl AutoDownload {
+    pub fn wants(self, file: &FileRef) -> bool {
+        file.size <= AUTO_DOWNLOAD
+            && match self {
+                AutoDownload::Small => true,
+                AutoDownload::Pictures => file.mime.starts_with("image/"),
+                AutoDownload::Nothing => false,
+            }
+    }
+}
+
+/// How this computer keeps files. Each person chooses their own.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct FileSettings {
+    pub auto: AutoDownload,
+    /// The most that downloads may take up, in bytes. None: no limit.
+    pub limit: Option<u64>,
+}
+
+impl Default for FileSettings {
+    fn default() -> Self {
+        Self {
+            auto: AutoDownload::default(),
+            limit: Some(2 * 1024 * 1024 * 1024),
+        }
+    }
+}
+
+/// What's in WIRED's folder, in bytes.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Storage {
+    pub downloads: u64,
+    /// WIRED's copies of files you sent. Never removed to make room.
+    pub sent: u64,
+}
+
 /// Request on a file connection: "send me `hash`, starting at byte `offset`".
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct Request {
@@ -172,6 +221,21 @@ impl FileStore {
         if is_hash(hash) {
             let _ = fs::remove_dir_all(open_dir(hash));
         }
+    }
+
+    /// Complete files with their size and when they were finished.
+    pub fn list(&self) -> Vec<(String, u64, std::time::SystemTime)> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let name = e.file_name().into_string().ok()?;
+                let meta = e.metadata().ok()?;
+                (is_hash(&name) && meta.is_file()).then_some(())?;
+                Some((name, meta.len(), meta.modified().ok()?))
+            })
+            .collect()
     }
 
     /// Hashes of everything in the folder. Anything WIRED didn't name is left out.

@@ -4,6 +4,7 @@
 
 import type { Bridge } from "./bridge";
 import type {
+  FileSettings,
   Channel,
   FileView,
   Member,
@@ -275,6 +276,8 @@ export function demoBridge(preset: string | null): Bridge {
   }
 
   let pins: string[] = [];
+  let fileSettings: FileSettings = { auto: "small", limit: 2 * 1024 ** 3 };
+  let stored = { downloads: 734 * 1024 ** 2, sent: 128 * 1024 ** 2 };
   const unread = () => {
     const counts: Record<string, number> = {};
     for (const m of messages) {
@@ -463,6 +466,14 @@ export function demoBridge(preset: string | null): Bridge {
     },
     saveFile: async () => false,
     openFilesFolder: async () => undefined,
+    fileSettings: async () => fileSettings,
+    setFileSettings: async (next) => {
+      fileSettings = next;
+    },
+    storage: async () => stored,
+    clearDownloads: async () => {
+      stored = { ...stored, downloads: 0 };
+    },
     linkPreview: async (url) => ({
       url,
       site: new URL(url).hostname,
