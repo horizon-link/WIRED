@@ -399,6 +399,19 @@ impl Store {
             .pop())
     }
 
+    /// Messages that came with files, in one channel or everywhere.
+    pub fn messages_with_files(
+        &self,
+        channel: Option<&str>,
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        self.load(
+            "SELECT rid, payload, sig, received_at FROM events
+             WHERE kind = 'message' AND (?1 IS NULL OR channel = ?1)
+             AND payload LIKE '%\"files\":[%' ORDER BY ts, id",
+            params![channel],
+        )
+    }
+
     /// A page of a channel's messages, newest last. `before` is a `(ts, id)` cursor.
     pub fn messages(
         &self,
@@ -468,6 +481,13 @@ impl Store {
             .lock()
             .unwrap()
             .execute("DELETE FROM kv WHERE k = ?1", [key])?;
+        Ok(())
+    }
+
+    /// Clears the write-ahead log, where erased content could linger.
+    pub fn flush(&self) -> Result<(), StoreError> {
+        let db = self.db.lock().unwrap();
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
     }
 

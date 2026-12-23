@@ -5,6 +5,14 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Changed
+
+- Deleting a message, a channel or the group erases its files too, on everyone's computer. Copies saved elsewhere stay.
+
+### Fixed
+
+- Files left behind by messages and channels deleted earlier are cleaned up the next time WIRED starts.
+
 ## [0.10.0] - 2026-12-23
 
 ### Added

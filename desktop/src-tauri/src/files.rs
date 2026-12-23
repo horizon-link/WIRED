@@ -218,7 +218,7 @@ pub async fn open_file(
         .file_path(&hash)
         .ok_or("That file isn't downloaded yet.")?;
     // Open a copy with its real name, so the right app picks it up.
-    let dir = std::env::temp_dir().join("wired-open").join(&hash[..16]);
+    let dir = wired_core::files::open_dir(&hash);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let named = dir.join(wired_core::files::clean_file_name(&name));
     if !named.exists() {

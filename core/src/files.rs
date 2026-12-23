@@ -9,8 +9,12 @@
 //!
 //! Anyone who has the whole file can pass it on, not only the person who sent
 //! it. Whoever receives it checks the hash, so nobody along the way can swap
-//! the contents. Files stay on your computer even if their channel or group is
-//! deleted.
+//! the contents.
+//!
+//! When a message, channel or group is deleted, WIRED's own copies of its files
+//! go too, unless another message still has the same file. Originals the sender
+//! shared from their own folders, and copies people saved elsewhere, are never
+//! touched.
 
 use std::{
     fs,
@@ -114,6 +118,16 @@ pub fn clean_file_name(name: &str) -> String {
     }
 }
 
+fn is_hash(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Where a file is put under its real name so another app can open it.
+/// `hash` must be a full hash.
+pub fn open_dir(hash: &str) -> PathBuf {
+    std::env::temp_dir().join("wired-open").join(&hash[..16])
+}
+
 /// Where WIRED keeps files: complete ones are named by their hash, and
 /// downloads in progress end in `.part`.
 #[derive(Clone, Debug)]
@@ -148,6 +162,30 @@ impl FileStore {
         fs::metadata(self.partial(hash))
             .map(|m| m.len())
             .unwrap_or(0)
+    }
+
+    /// Erases WIRED's copy of a file: complete, half downloaded, or put in the
+    /// temporary folder to be opened.
+    pub fn remove(&self, hash: &str) {
+        let _ = fs::remove_file(self.complete(hash));
+        let _ = fs::remove_file(self.partial(hash));
+        if is_hash(hash) {
+            let _ = fs::remove_dir_all(open_dir(hash));
+        }
+    }
+
+    /// Hashes of everything in the folder. Anything WIRED didn't name is left out.
+    pub fn hashes(&self) -> Vec<String> {
+        let mut found: Vec<String> = fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .map(|name| name.trim_end_matches(".part").to_string())
+            .filter(|name| is_hash(name))
+            .collect();
+        found.sort();
+        found.dedup();
+        found
     }
 
     /// Saves bytes under their hash (pasted or dropped files).

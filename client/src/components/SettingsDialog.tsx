@@ -119,7 +119,8 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
               {confirmDelete ? (
                 <>
                   <p className="warning">
-                    This erases {ownedGroup} and every message in it, on everyone's computer. It can't be undone.
+                    This erases {ownedGroup} with every message and file in it, on everyone's computer. Copies saved
+                    elsewhere stay. It can't be undone.
                   </p>
                   <div className="settings-actions">
                     <button type="button" className="ghost" onClick={() => setConfirmDelete(false)}>

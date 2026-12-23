@@ -34,8 +34,9 @@ export function DeleteMessageDialog({
         <MessageRow message={message} head />
       </div>
       <p className="field-hint">
-        This erases it for everyone.
-        {message.files.length > 0 && " Files people already downloaded stay on their computers."}
+        {message.files.length > 0
+          ? "This erases it and its files for everyone, except copies saved elsewhere."
+          : "This erases it for everyone."}
       </p>
       <p className="form-error" role="alert">
         {error}

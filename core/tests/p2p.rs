@@ -512,7 +512,7 @@ async fn a_friend_passes_files_along_and_bad_bytes_are_refused() {
 }
 
 #[tokio::test]
-async fn deleting_a_channel_keeps_downloaded_files() {
+async fn deleting_a_channel_erases_its_files() {
     let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let (a, b) = pair(&da, &db).await;
     let clips = a.create_channel("clips").unwrap().id;
@@ -524,7 +524,97 @@ async fn deleting_a_channel_keeps_downloaded_files() {
     until("b downloads it", || b.file_path(&hash).is_some()).await;
     a.delete_channel(&clips).unwrap();
     until("b drops clips", || find(&b, "clips").is_none()).await;
-    assert!(b.file_path(&hash).is_some(), "the file stays");
+    until("the file goes too", || {
+        b.file_path(&hash).is_none() && a.file_path(&hash).is_none()
+    })
+    .await;
+    a.shutdown().await;
+    b.shutdown().await;
+    for dir in [da.path(), db.path()] {
+        assert!(!disk_contains(dir, "tiny video"));
+        assert!(!disk_contains(dir, "clip.mp4"), "not even its name");
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_message_erases_files_nothing_else_uses() {
+    let (da, db, elsewhere) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let (a, b) = pair(&da, &db).await;
+    let original = elsewhere.path().join("trip.png");
+    std::fs::write(&original, b"the only trip").unwrap();
+    let path = vec![original.clone()];
+    let first = a.send_files(&chat(&a), "", path, &[]).await.unwrap();
+    let again = b.send_bytes(&chat(&b), "", "copy.png", b"the only trip", &[]);
+    let again = again.unwrap();
+    let hash = first.files[0].hash.clone();
+    assert_eq!(hash, again.files[0].hash);
+    until("both have both", || {
+        texts(&a).len() == 2 && texts(&b).len() == 2 && b.file_path(&hash).is_some()
+    })
+    .await;
+    let saved = elsewhere.path().join("saved.png");
+    wired_core::files::export(&b.file_path(&hash).unwrap(), &saved).unwrap();
+
+    // Another message still has the same file, so it stays.
+    a.delete_message(&first.id).unwrap();
+    until("b loses the message", || texts(&b).len() == 1).await;
+    assert!(a.file_path(&hash).is_some() && b.file_path(&hash).is_some());
+
+    b.delete_message(&again.id).unwrap();
+    until("now it goes, for both", || {
+        a.file_path(&hash).is_none() && b.file_path(&hash).is_none()
+    })
+    .await;
+    // The sender's original and what someone saved are theirs.
+    assert!(original.exists() && saved.exists());
+}
+
+#[tokio::test]
+async fn deleting_a_group_erases_its_files() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let sent = a.send_bytes(&chat(&a), "", "x.png", b"group picture", &[]);
+    let hash = sent.unwrap().files[0].hash.clone();
+    until("b downloads it", || b.file_path(&hash).is_some()).await;
+    a.delete_group().unwrap();
+    until("b learns", || b.status().group.is_none()).await;
+    for node in [&a, &b] {
+        assert_eq!(std::fs::read_dir(node.files_dir()).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn leftovers_from_before_are_cleaned_on_startup() {
+    let dir = TempDir::new().unwrap();
+    let a = open(dir.path()).await;
+    a.create_group("friends", "ana").unwrap();
+    let kept = a.send_bytes(&chat(&a), "", "keep.png", b"keep me", &[]);
+    let kept = kept.unwrap().files[0].hash.clone();
+    let clips = a.create_channel("clips").unwrap().id;
+    let gone = a.send_bytes(&clips, "", "old.png", b"left behind", &[]);
+    let gone = gone.unwrap().files[0].hash.clone();
+    let files = a.files_dir();
+    a.delete_channel(&clips).unwrap();
+    a.shutdown().await;
+    // What 0.10 did: the file and its note stayed.
+    std::fs::write(files.join(&gone), b"left behind").unwrap();
+    let note = format!(
+        r#"{{"file":{{"hash":"{gone}","name":"old.png","size":11,"mime":"image/png"}},"author":"x"}}"#
+    );
+    wired_core::store::Store::open(&dir.path().join("wired.db"))
+        .unwrap()
+        .set(&format!("fileref:{gone}"), &note)
+        .unwrap();
+    std::fs::write(files.join("notes.txt"), b"not WIRED's").unwrap();
+
+    let a = open(dir.path()).await;
+    assert!(a.file_path(&gone).is_none());
+    assert!(a.file_path(&kept).is_some());
+    assert!(files.join("notes.txt").exists());
 }
 
 #[tokio::test]

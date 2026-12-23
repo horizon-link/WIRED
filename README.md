@@ -28,7 +28,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - Messages sent while you're offline wait on your friends' computers and reach you the next time you're online together, with their original times and a "while you were away" view
 - If the person who wrote something is gone, any friend who has it passes it on
 - Single-use invites, and every message is signed by its author
-- The owner and admins manage channels. Deleting a channel or the whole group erases it from everyone's computer
+- The owner and admins manage channels. Deleting a channel or the whole group erases it, files included, from everyone's computer
 - Connections are encrypted end to end and get through home routers on their own
 - Send files of any size, with previews for pictures, videos and code. Big files resume if the connection drops
 - Voice channels: join, talk, leave. Echo cancellation, and noise suppression with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)

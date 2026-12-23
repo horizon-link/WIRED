@@ -545,6 +545,7 @@ impl Node {
             wanted: Mutex::new(HashSet::new()),
         });
         inner.reload_state();
+        inner.sweep_files();
 
         let router = Router::builder(endpoint)
             .accept(ALPN, Handler(Arc::downgrade(&inner)))
@@ -1107,8 +1108,8 @@ impl Node {
         Ok(())
     }
 
-    /// Erases one of your messages on everyone's computer. Files that came with
-    /// it stay where they were already downloaded.
+    /// Erases one of your messages on everyone's computer, with its files.
+    /// Copies people saved elsewhere stay.
     pub fn delete_message(&self, id: &str) -> anyhow::Result<()> {
         let (channel, _) = self.own_message(id)?;
         self.0.write(Body::Delete {
@@ -1513,6 +1514,67 @@ impl Inner {
         }
     }
 
+    /// Erases these files from this computer, and what we noted about them,
+    /// unless another message or a profile picture still uses them.
+    fn forget_files(&self, hashes: HashSet<String>) {
+        if hashes.is_empty() {
+            return;
+        }
+        let mut used: HashMap<String, KnownFile> = HashMap::new();
+        for row in self.store.messages_with_files(None).unwrap_or_default() {
+            let p = row.event.payload;
+            if let Body::Message { files, .. } = p.body {
+                for file in files {
+                    let author = p.author.clone();
+                    used.entry(file.hash.clone())
+                        .or_insert(KnownFile { file, author });
+                }
+            }
+        }
+        for (author, file) in &self.state.lock().unwrap().avatars {
+            used.entry(file.hash.clone()).or_insert(KnownFile {
+                file: file.clone(),
+                author: author.clone(),
+            });
+        }
+        for hash in hashes {
+            let _ = self.store.delete(&format!("fileref:{hash}"));
+            if let Some(known) = used.get(&hash) {
+                // The note may have named the deleted message's sender.
+                self.remember_file(&known.file, &known.author);
+                continue;
+            }
+            // Only a note of where a big file of ours is. The file stays.
+            let _ = self.store.delete(&format!("src:{hash}"));
+            self.wanted.lock().unwrap().remove(&hash);
+            self.files.remove(&hash);
+        }
+        let _ = self.store.flush();
+    }
+
+    /// On startup: erases files nothing uses anymore, like those an older
+    /// version left behind when their channel was deleted.
+    fn sweep_files(&self) {
+        let deleted_a_group = !self
+            .store
+            .keys_with_prefix(TOMBSTONE)
+            .unwrap_or_default()
+            .is_empty();
+        let mut hashes: HashSet<String> = self
+            .store
+            .keys_with_prefix("fileref:")
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(key, _)| key.trim_start_matches("fileref:").to_string())
+            .collect();
+        // Files we have no note about come from a group that was deleted here.
+        // Without one, something else is going on, so leave them alone.
+        if deleted_a_group {
+            hashes.extend(self.files.hashes());
+        }
+        self.forget_files(hashes);
+    }
+
     fn known_file(&self, hash: &str) -> Option<KnownFile> {
         self.store
             .get(&format!("fileref:{hash}"))
@@ -1622,6 +1684,9 @@ impl Inner {
             let mut error = None;
             let mut done = false;
             for source in sources {
+                if self.known_file(&file.hash).is_none() {
+                    break; // deleted in the meantime
+                }
                 match self.fetch_from(&source, &file).await {
                     Ok(Fetched::Done) => {
                         done = true;
@@ -1635,6 +1700,11 @@ impl Inner {
                 }
             }
             self.downloading.lock().unwrap().remove(&file.hash);
+            if self.known_file(&file.hash).is_none() {
+                self.wanted.lock().unwrap().remove(&file.hash);
+                self.files.remove(&file.hash);
+                return;
+            }
             if done {
                 self.wanted.lock().unwrap().remove(&file.hash);
                 self.emit_file(&file, None);
@@ -1672,7 +1742,7 @@ impl Inner {
         send.finish()?;
 
         let mut last = std::time::Instant::now();
-        let result = files::receive(&mut recv, &self.files, file, |have| {
+        let receiving = files::receive(&mut recv, &self.files, file, |have| {
             self.downloading
                 .lock()
                 .unwrap()
@@ -1687,8 +1757,16 @@ impl Inner {
                     error: None,
                 });
             }
-        })
-        .await;
+        });
+        let deleted = async {
+            while self.known_file(&file.hash).is_some() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let result = tokio::select! {
+            result = receiving => result,
+            () = deleted => Ok(Fetched::NotHere),
+        };
         conn.close(0u32.into(), b"done");
         result
     }
@@ -1815,7 +1893,18 @@ impl Inner {
                 *voice = VoicePresence::default();
             }
         }
+        // Files to let go of: from deleted channels, and replaced pictures.
+        let mut unused: HashSet<String> = HashSet::new();
         for channel in &state.deleted_channels {
+            for row in self
+                .store
+                .messages_with_files(Some(channel))
+                .unwrap_or_default()
+            {
+                if let Body::Message { files, .. } = row.event.payload.body {
+                    unused.extend(files.into_iter().map(|f| f.hash));
+                }
+            }
             if matches!(self.store.erase_channel(channel), Ok(n) if n > 0) {
                 let _ = self.store.delete(&format!("read:{channel}"));
             }
@@ -1827,7 +1916,15 @@ impl Inner {
                 self.wanted.lock().unwrap().insert(file.hash.clone());
             }
         }
-        *self.state.lock().unwrap() = state;
+        let old = std::mem::replace(&mut *self.state.lock().unwrap(), state);
+        unused.extend(old.avatars.into_values().map(|f| f.hash));
+        {
+            let state = self.state.lock().unwrap();
+            for file in state.avatars.values() {
+                unused.remove(&file.hash);
+            }
+        }
+        self.forget_files(unused);
     }
 
     /// Writes, signs and stores a new event of ours, then sends it to everyone connected.
@@ -1870,16 +1967,15 @@ impl Inner {
         };
         if let Body::Delete { channel, .. } = &event.payload.body {
             let author = &event.payload.author;
+            let mut files = HashSet::new();
             if let Ok(Some(row)) = self.store.message(id)
                 && row.event.payload.author == *author
-                && let Body::Message { files, .. } = &row.event.payload.body
+                && let Body::Message { files: sent, .. } = row.event.payload.body
             {
-                let mut wanted = self.wanted.lock().unwrap();
-                for file in files {
-                    wanted.remove(&file.hash);
-                }
+                files.extend(sent.into_iter().map(|f| f.hash));
             }
             if matches!(self.store.erase_message(author, id), Ok(true)) {
+                self.forget_files(files);
                 self.emit(NodeEvent::Removed {
                     channel: channel.clone(),
                     id: id.to_string(),
@@ -2215,6 +2311,10 @@ impl Inner {
             return;
         };
         let _ = self.store.wipe(TOMBSTONE);
+        self.wanted.lock().unwrap().clear();
+        for hash in self.files.hashes() {
+            self.files.remove(&hash);
+        }
         if let Ok(json) = serde_json::to_string(&proof.event.signed) {
             let _ = self.store.set(&format!("{TOMBSTONE}{group}"), &json);
         }

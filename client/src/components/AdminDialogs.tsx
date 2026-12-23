@@ -334,7 +334,7 @@ export function EditChannelDialog({
           <p className="warning">
             {channel.voice
               ? `This removes ${channel.name} for everyone, and anyone talking in it is disconnected.`
-              : `This erases #${channel.name} and all its messages, on everyone's computer. It can't be undone.`}
+              : `This erases #${channel.name} with all its messages and files, on everyone's computer. Copies saved elsewhere stay. It can't be undone.`}
           </p>
         )}
         <p className="form-error" role="alert">
