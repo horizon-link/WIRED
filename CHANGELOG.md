@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Added
 
 - WIRED opens on a login screen, where you can update before going in.
