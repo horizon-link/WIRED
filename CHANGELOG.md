@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-23
+
 ### Changed
 
 - Deleting a message, a channel or the group erases its files too, on everyone's computer. Copies saved elsewhere stay.
