@@ -5,6 +5,16 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- WIRED opens on a login screen, where you can update before going in.
+- An arrow in the corner of a channel takes you to the latest message, and counts new ones while you're reading further up.
+
+### Changed
+
+- The Appearance settings fit without scrolling. The color wheel opens from a button.
+- Turning the background off turns it off in voice channels too.
+
 ## [0.11.0] - 2026-12-23
 
 ### Added

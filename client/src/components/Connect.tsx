@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { errorText, type Bridge } from "../bridge";
-import type { Status, UpdateInfo } from "../types";
-import { UpdateRow } from "./UpdateRow";
+import type { Status } from "../types";
+import { VersionInfo } from "./VersionInfo";
 import { Wires } from "./Wires";
 
 type Mode = "create" | "join" | "restore";
@@ -22,20 +22,6 @@ export function Connect({ bridge, status, onChange }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  const [version, setVersion] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    bridge.appInfo().then((info) => live && setVersion(info.version));
-    bridge
-      .checkUpdate()
-      .then((info) => live && info.available && setUpdate(info))
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [bridge]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -161,12 +147,7 @@ export function Connect({ bridge, status, onChange }: Props) {
             </form>
           </>
         )}
-        {version && (
-          <div className="connect-update">
-            <p className="connect-version">Version {version}</p>
-            {update && <UpdateRow bridge={bridge} update={update} />}
-          </div>
-        )}
+        <VersionInfo bridge={bridge} />
       </section>
     </main>
   );

@@ -539,19 +539,20 @@
 
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
 }
 
 .theme-tile {
   display: grid;
-  gap: 6px;
-  padding: 8px;
+  gap: 4px;
+  padding: 5px;
   border: 1px solid var(--line);
   background: var(--panel);
   color: var(--dim);
-  text-align: left;
-  font-size: 12px;
+  text-align: center;
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .theme-tile[aria-checked="true"] {
@@ -562,7 +563,7 @@
 .theme-sample {
   display: grid;
   grid-template-columns: 30% 1fr;
-  height: 44px;
+  height: 32px;
   border: 1px solid rgb(127 127 127 / 0.3);
 }
 
@@ -578,10 +579,10 @@
 .theme-sample span:last-child::after {
   content: "";
   position: absolute;
-  left: 8px;
-  right: 30%;
-  bottom: 8px;
-  height: 6px;
+  left: 6px;
+  right: 25%;
+  bottom: 6px;
+  height: 5px;
   background: var(--sample-signal);
 }
 
@@ -628,8 +629,8 @@
 
 .wheel {
   position: relative;
-  width: 168px;
-  height: 168px;
+  width: 132px;
+  height: 132px;
   touch-action: none;
   cursor: crosshair;
 }
@@ -649,6 +650,26 @@
   border: 2px solid #fff;
   box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
   pointer-events: none;
+}
+
+.color-button {
+  justify-self: start;
+  padding: 5px 12px;
+}
+
+.fade-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fade-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.fade-row .ghost {
+  padding: 5px 12px;
 }
 
 .color-controls {

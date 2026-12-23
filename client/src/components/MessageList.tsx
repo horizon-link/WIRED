@@ -267,6 +267,12 @@ export function MessageList(props: Props) {
   const last = useRef({ channelId, firstId: null as string | null, height: 0, jumped: false });
   const items = useMemo(() => buildStream(messages, awayFrom), [messages, awayFrom]);
   const content = useRef<HTMLDivElement>(null);
+  // Set while you're reading further up: the newest message you had seen.
+  const [away, setAway] = useState<{ after: string | null } | null>(null);
+  const newest = messages[messages.length - 1]?.id ?? null;
+  const missed = away
+    ? messages.slice(messages.findIndex((m) => m.id === away.after) + 1).filter((m) => !m.mine && !m.system).length
+    : 0;
 
   // Pictures and videos load after the first scroll and push things down. If
   // you were at the bottom, stay there.
@@ -304,42 +310,72 @@ export function MessageList(props: Props) {
       el.scrollTop = el.scrollHeight;
     }
     last.current = { channelId, firstId, height: el.scrollHeight, jumped };
+    if (stick.current) setAway(null);
   }, [items, channelId, messages, loaded]);
 
   function onScroll() {
     const el = ref.current;
-    if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    if (!el) return;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stick.current = below < 48;
+    if (stick.current) setAway(null);
+    else if (below > 200) setAway((a) => a ?? { after: newest });
+  }
+
+  function toBottom() {
+    const el = ref.current;
+    if (!el) return;
+    const far = el.scrollHeight - el.scrollTop > el.clientHeight * 4;
+    const still = far || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollTo({ top: el.scrollHeight, behavior: still ? "auto" : "smooth" });
+    document.getElementById("composer-input")?.focus({ preventScroll: true });
   }
 
   return (
-    <div className="stream" ref={ref} onScroll={onScroll} role="log" aria-label={`Messages in ${channelName}`}>
-      <div className="stream-top">
-        {hasMore && (
-          <button className="ghost" onClick={onLoadOlder} disabled={loadingOlder} type="button">
-            {loadingOlder ? "Loading…" : "Load older messages"}
-          </button>
-        )}
-      </div>
+    <div className="stream-area">
+      <div className="stream" ref={ref} onScroll={onScroll} role="log" aria-label={`Messages in ${channelName}`}>
+        <div className="stream-top">
+          {hasMore && (
+            <button className="ghost" onClick={onLoadOlder} disabled={loadingOlder} type="button">
+              {loadingOlder ? "Loading…" : "Load older messages"}
+            </button>
+          )}
+        </div>
 
-      <div ref={content}>
-        {items.map((item) => {
-          if (item.kind === "day") {
-            return (
-              <div className="day" key={item.key} role="separator">
-                <span>{item.label}</span>
-              </div>
-            );
-          }
-          if (item.kind === "away") {
-            return (
-              <div className="away" key={item.key} role="separator">
-                <span>While you were away</span>
-              </div>
-            );
-          }
-          return <MessageRow key={item.key} message={item.message} head={item.head} actions={actions} />;
-        })}
+        <div ref={content}>
+          {items.map((item) => {
+            if (item.kind === "day") {
+              return (
+                <div className="day" key={item.key} role="separator">
+                  <span>{item.label}</span>
+                </div>
+              );
+            }
+            if (item.kind === "away") {
+              return (
+                <div className="away" key={item.key} role="separator">
+                  <span>While you were away</span>
+                </div>
+              );
+            }
+            return <MessageRow key={item.key} message={item.message} head={item.head} actions={actions} />;
+          })}
+        </div>
       </div>
+      {away && (
+        <button
+          type="button"
+          className="to-bottom"
+          onClick={toBottom}
+          title="Go to the latest message"
+          aria-label={missed ? `Go to the latest message, ${missed} new` : "Go to the latest message"}
+        >
+          {missed > 0 && <span>{missed} new</span>}
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <path d="M8 2v11M3 8.5 8 13.5l5-5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
+        </button>
+      )}
     </div>
   );
 }

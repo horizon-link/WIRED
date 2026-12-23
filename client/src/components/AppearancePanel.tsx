@@ -57,6 +57,7 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
   const [look, setLook] = useState<Appearance>(currentAppearance);
   const saving = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [picture, setPicture] = useState<string | null>(null);
+  const [wheel, setWheel] = useState(false);
 
   /** Lets the person pick a picture; shows it right away. */
   async function choose(): Promise<string | null> {
@@ -103,13 +104,23 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
             </button>
           ))}
         </div>
-        {look.theme === "custom" && <ColorWheel value={look.custom} onChange={(custom) => change({ custom })} />}
+        {look.theme === "custom" && (
+          <>
+            <div className="choice">
+              <span>Color</span>
+              <button type="button" className="ghost color-button" aria-expanded={wheel} onClick={() => setWheel(!wheel)}>
+                <span className="color-swatch" style={{ background: look.custom }} />
+                {wheel ? "Done" : "Change"}
+              </button>
+            </div>
+            {wheel && <ColorWheel value={look.custom} onChange={(custom) => change({ custom })} />}
+          </>
+        )}
       </section>
 
-      <section className="settings-section" aria-labelledby="look-background">
-        <h3 id="look-background">Background</h3>
+      <section className="settings-section look-rows" aria-label="Layout">
         <Choice
-          label="Picture"
+          label="Background"
           value={look.background}
           options={[
             ["off", "Off"],
@@ -125,36 +136,30 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
             change({ background });
           }}
         />
-        {look.background === "custom" && (
+        {look.background !== "off" && (
           <div className="choice">
-            <span />
-            <span className="settings-actions">
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => choose().then((u) => u && change({ background: "custom" }))}
-              >
-                Choose another picture
-              </button>
+            <span id="look-fade">Fade</span>
+            <span className="fade-row">
+              <input
+                type="range"
+                min={0}
+                max={95}
+                value={look.fade}
+                aria-labelledby="look-fade"
+                onChange={(e) => change({ fade: Number(e.target.value) })}
+              />
+              {look.background === "custom" && (
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => choose().then((u) => u && change({ background: "custom" }))}
+                >
+                  Another picture
+                </button>
+              )}
             </span>
           </div>
         )}
-        {look.background !== "off" && (
-          <label className="choice">
-            <span>Fade</span>
-            <input
-              type="range"
-              min={0}
-              max={95}
-              value={look.fade}
-              onChange={(e) => change({ fade: Number(e.target.value) })}
-            />
-          </label>
-        )}
-      </section>
-
-      <section className="settings-section" aria-labelledby="look-layout">
-        <h3 id="look-layout">Layout</h3>
         <Choice
           label="Messages"
           value={look.style}

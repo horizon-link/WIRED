@@ -243,7 +243,8 @@ select:focus {
   display: block;
 }
 
-[data-bg="custom"] .voice-scene .wires {
+[data-bg="custom"] .voice-scene .wires,
+[data-bg="off"] .voice-scene {
   display: none;
 }
 

@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { getBridge, type Bridge } from "./bridge";
 import { ZOOM, applyAppearance, parseAppearance, setBackgroundImage } from "./lib/appearance";
 import { Connect } from "./components/Connect";
+import { Login } from "./components/Login";
 import { Shell } from "./components/Shell";
 import type { Status } from "./types";
 
 export default function App() {
   const [bridge, setBridge] = useState<Bridge | null | undefined>(undefined);
   const [status, setStatus] = useState<Status | null>(null);
+  // Past the login screen. Creating or joining a group goes straight in.
+  const [inside, setInside] = useState(false);
 
   useEffect(() => {
     getBridge().then(async (b) => {
@@ -38,7 +41,10 @@ export default function App() {
   }, [bridge]);
 
   const refresh = useCallback(() => {
-    bridge?.status().then(setStatus);
+    bridge?.status().then((s) => {
+      setStatus(s);
+      if (!s.group) setInside(true);
+    });
   }, [bridge]);
 
   useEffect(() => {
@@ -61,9 +67,7 @@ export default function App() {
   }
   if (!bridge || !status) return <main className="boot" aria-busy="true" />;
 
-  return status.group ? (
-    <Shell key={status.group.id} bridge={bridge} status={status} />
-  ) : (
-    <Connect bridge={bridge} status={status} onChange={refresh} />
-  );
+  if (!status.group) return <Connect bridge={bridge} status={status} onChange={refresh} />;
+  if (!inside) return <Login bridge={bridge} status={status} onLogin={() => setInside(true)} />;
+  return <Shell key={status.group.id} bridge={bridge} status={status} />;
 }
