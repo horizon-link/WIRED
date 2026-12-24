@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-24
+
 ### Added
 
 - Search messages and file names, in one channel or in all of them. Ctrl+F opens it, and results take you to the message.
