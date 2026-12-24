@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-24
+
 ### Added
 
 - WIRED asks before opening a link, and shows where it really goes. You can stop it for that site from there, or for every link in Settings, Files.

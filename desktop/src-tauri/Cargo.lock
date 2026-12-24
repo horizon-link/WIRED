@@ -7852,7 +7852,7 @@ dependencies = [
 
 [[package]]
 name = "wired-core"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -7873,7 +7873,7 @@ dependencies = [
 
 [[package]]
 name = "wired-desktop"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "arboard",
