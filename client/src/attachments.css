@@ -313,12 +313,38 @@
   background: var(--bg-image) center / cover no-repeat;
 }
 
-[data-bg="custom"] .connect-scene {
+[data-login="picture"][data-picture] .connect-scene {
   background: var(--bg-image) center / cover no-repeat;
 }
 
-[data-bg="custom"] .connect-scene .wires .sky {
-  opacity: 0;
+[data-login="picture"][data-picture] .connect-scene .wires {
+  display: none;
+}
+
+/* A soft shade in the corner, so the name reads on any picture. */
+[data-login="picture"][data-picture] .connect-scene::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 85% 75% at 0% 100%,
+    color-mix(in srgb, var(--login-shade, var(--void)) 92%, transparent),
+    color-mix(in srgb, var(--login-shade, var(--void)) 70%, transparent) 45%,
+    transparent
+  );
+}
+
+[data-login="picture"][data-picture] .connect-brand p {
+  color: var(--phosphor);
+}
+
+/* The XP logo is white, so its shade is the welcome screen's blue. */
+[data-theme="xp"] .connect-scene {
+  --login-shade: #00246f;
+}
+
+[data-theme="xp"][data-login="picture"][data-picture] .connect-brand p {
+  color: #e8efff;
 }
 
 /* things that were solid over the plain background get see-through */

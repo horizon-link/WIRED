@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { Bridge } from "../bridge";
 import {
   THEMES,
@@ -32,21 +32,27 @@ function Choice<T extends string>({
   value,
   options,
   onChange,
+  children,
 }: {
   label: string;
   value: T;
   options: [T, string][];
   onChange: (value: T) => void;
+  /** Goes next to the options. */
+  children?: ReactNode;
 }) {
   return (
     <div className="choice">
       <span>{label}</span>
-      <div className="segmented" role="radiogroup" aria-label={label}>
-        {options.map(([id, text]) => (
-          <button key={id} type="button" role="radio" aria-checked={value === id} onClick={() => onChange(id)}>
-            {text}
-          </button>
-        ))}
+      <div className="fade-row">
+        <div className="segmented" role="radiogroup" aria-label={label}>
+          {options.map(([id, text]) => (
+            <button key={id} type="button" role="radio" aria-checked={value === id} onClick={() => onChange(id)}>
+              {text}
+            </button>
+          ))}
+        </div>
+        {children}
       </div>
     </div>
   );
@@ -71,6 +77,19 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
     }
     return null;
   }
+
+  /** Makes sure there's a picture to show, asking for one if needed. */
+  async function havePicture(): Promise<boolean> {
+    const url = picture ?? (await bridge.backgroundUrl().catch(() => null)) ?? (await choose());
+    if (url) setBackgroundImage(url);
+    return Boolean(url);
+  }
+
+  const another = (
+    <button type="button" className="ghost" onClick={choose}>
+      Another picture
+    </button>
+  );
 
   function change(next: Partial<Appearance>) {
     const updated = { ...currentAppearance(), ...next };
@@ -128,12 +147,7 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
             ["custom", "My picture"],
           ]}
           onChange={async (background) => {
-            if (background === "custom") {
-              const url = picture ?? (await bridge.backgroundUrl().catch(() => null)) ?? (await choose());
-              if (!url) return;
-              setBackgroundImage(url);
-            }
-            change({ background });
+            if (background !== "custom" || (await havePicture())) change({ background });
           }}
         />
         {look.background !== "off" && (
@@ -148,18 +162,23 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
                 aria-labelledby="look-fade"
                 onChange={(e) => change({ fade: Number(e.target.value) })}
               />
-              {look.background === "custom" && (
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => choose().then((u) => u && change({ background: "custom" }))}
-                >
-                  Another picture
-                </button>
-              )}
+              {look.background === "custom" && another}
             </span>
           </div>
         )}
+        <Choice
+          label="Login screen"
+          value={look.login}
+          options={[
+            ["wired", "WIRED"],
+            ["picture", "My picture"],
+          ]}
+          onChange={async (login) => {
+            if (login !== "picture" || (await havePicture())) change({ login });
+          }}
+        >
+          {look.login === "picture" && look.background !== "custom" && another}
+        </Choice>
         <Choice
           label="Messages"
           value={look.style}

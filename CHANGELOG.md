@@ -5,6 +5,14 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Appearance has a Login screen option: WIRED's own scene, or your picture.
+
+### Changed
+
+- On the login screen, your picture shows without the poles and wires, and WIRED's name is easier to read over it.
+
 ## [0.12.0] - 2026-12-23
 
 ### Added

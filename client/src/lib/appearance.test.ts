@@ -57,3 +57,11 @@ describe("appearance", () => {
     expect(initials("")).toBe("?");
   });
 });
+
+describe("the login screen", () => {
+  it("keeps showing the picture for whoever had one, until they choose", () => {
+    expect(parseAppearance('{"background":"custom"}').login).toBe("picture");
+    expect(parseAppearance('{"background":"theme"}').login).toBe("wired");
+    expect(parseAppearance('{"background":"custom","login":"wired"}').login).toBe("wired");
+  });
+});

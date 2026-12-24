@@ -18,7 +18,9 @@ export default function App() {
       if (b) {
         const look = parseAppearance(await b.loadAppearance().catch(() => null));
         applyAppearance(look);
-        if (look.background === "custom") setBackgroundImage(await b.backgroundUrl().catch(() => null));
+        if (look.background === "custom" || look.login === "picture") {
+          setBackgroundImage(await b.backgroundUrl().catch(() => null));
+        }
         if (look.text !== "normal") b.setZoom(ZOOM[look.text]).catch(() => undefined);
       }
       setBridge(b);

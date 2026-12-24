@@ -15,6 +15,8 @@ export type Corners = "square" | "rounded";
 export type TextSize = "small" | "normal" | "large";
 export type Density = "compact" | "comfortable";
 export type BackgroundMode = "off" | "theme" | "custom";
+/** The login screen's scene: WIRED's own, or your picture. */
+export type LoginScene = "wired" | "picture";
 
 /** Which new messages show a desktop notification. */
 export type NotifyMode = "all" | "mentions" | "none";
@@ -29,6 +31,7 @@ export interface Appearance {
   density: Density;
   /** A picture behind the messages: the theme's own art, or one you chose. */
   background: BackgroundMode;
+  login: LoginScene;
   /** How faded the background is, 0 (full) to 100 (invisible). */
   fade: number;
   /** Fetch titles and pictures for links (the site sees your IP). */
@@ -44,6 +47,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   text: "normal",
   density: "comfortable",
   background: "off",
+  login: "wired",
   fade: 70,
   linkPreviews: false,
   notify: "all",
@@ -74,6 +78,8 @@ export function parseAppearance(json: string | null): Appearance {
     text: oneOf(raw.text, ["small", "normal", "large"], d.text),
     density: oneOf(raw.density, ["compact", "comfortable"], d.density),
     background: oneOf(raw.background, ["off", "theme", "custom"], d.background),
+    // 0.12.0 showed your picture there whenever it was behind the chat.
+    login: oneOf(raw.login, ["wired", "picture"], raw.background === "custom" ? "picture" : d.login),
     fade: typeof raw.fade === "number" && raw.fade >= 0 && raw.fade <= 100 ? Math.round(raw.fade) : d.fade,
     linkPreviews: raw.linkPreviews === true,
     notify: oneOf(raw.notify, ["all", "mentions", "none"], d.notify),
@@ -186,6 +192,7 @@ export function applyAppearance(a: Appearance, root: HTMLElement = document.docu
   root.dataset.text = a.text;
   root.dataset.density = a.density;
   root.dataset.bg = a.background;
+  root.dataset.login = a.login;
   root.style.setProperty("--bg-opacity", String((100 - a.fade) / 100));
   if (a.theme === "custom") {
     for (const [name, value] of Object.entries(customPalette(a.custom))) root.style.setProperty(name, value);
@@ -194,10 +201,12 @@ export function applyAppearance(a: Appearance, root: HTMLElement = document.docu
   }
 }
 
-/** The picture for "My picture" backgrounds. */
+/** Your picture, for behind the chat and the login screen. */
 export function setBackgroundImage(url: string | null, root: HTMLElement = document.documentElement) {
   if (url) root.style.setProperty("--bg-image", `url("${url.replace(/"/g, "%22")}")`);
   else root.style.removeProperty("--bg-image");
+  // Without one (the file is gone), the login screen falls back to WIRED's scene.
+  root.toggleAttribute("data-picture", Boolean(url));
 }
 
 // --- avatars ----------------------------------------------------------------------------
