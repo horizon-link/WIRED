@@ -413,8 +413,10 @@ pub fn head_text(path: &Path, max: usize) -> anyhow::Result<Option<String>> {
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
     let mut units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| unit([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| unit(*pair))
         .collect();
     // The first half of a character cut in two at the end.
     if units.last().is_some_and(|u| (0xd800..0xdc00).contains(u)) {
