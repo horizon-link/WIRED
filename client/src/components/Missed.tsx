@@ -30,7 +30,8 @@ export function Missed({ bridge, channels, unread, onOpen }: Props) {
       waiting.map(async (channel) => {
         const page = await bridge.messages(channel.id, undefined, 100);
         const from = page.messages.findIndex((m) => m.id === page.first_unread);
-        const fresh = from >= 0 ? page.messages.slice(from).filter((m) => !m.mine) : [];
+        // Not in this page: there's so much new that all of the page is.
+        const fresh = page.first_unread ? page.messages.slice(Math.max(from, 0)).filter((m) => !m.mine) : [];
         return { channel, count: unread[channel.id] ?? fresh.length, messages: fresh.slice(-PREVIEW) };
       }),
     ).then((result) => live && setSections(result));

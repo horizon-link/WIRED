@@ -4,6 +4,7 @@ import type {
   DeviceList,
   GroupInfo,
   FileSettings,
+  Found,
   LinkPreview,
   Member,
   Message,
@@ -31,6 +32,8 @@ export interface Bridge {
   deleteChannel(channel: string): Promise<void>;
   orderChannels(channels: string[]): Promise<void>;
   setAdmin(member: string, admin: boolean): Promise<void>;
+  /** Takes someone out of the group. They can come back with a new invite. */
+  removeMember(member: string): Promise<void>;
   /** Erases the whole group for everyone. Owner only. */
   deleteGroup(): Promise<void>;
   messages(channel: string, before?: { ts: number; id: string }, limit?: number): Promise<MessagePage>;
@@ -43,6 +46,8 @@ export interface Bridge {
   pinMessage(id: string, pinned: boolean): Promise<void>;
   /** Pinned messages, the latest pin first. */
   pinned(channel: string): Promise<Message[]>;
+  /** Messages with every word of `query`, in one channel or (null) in all of them. */
+  search(query: string, channel: string | null): Promise<Found>;
   /** A desktop notification, unless the window is in front. */
   notify(title: string, body: string, channel: string): Promise<boolean>;
   /** Someone clicked a notification about this channel. */
@@ -82,6 +87,8 @@ export interface Bridge {
   /** A URL the window can play a video or audio file from. */
   mediaUrl(hash: string, mime: string): Promise<string | null>;
   fileHead(hash: string): Promise<string | null>;
+  /** All of a text file, for copying. Fails if it's very big. */
+  fileText(hash: string): Promise<string | null>;
   openFile(hash: string, name: string): Promise<void>;
   /** Asks where to save. False if cancelled. */
   saveFile(hash: string, name: string): Promise<boolean>;
@@ -143,6 +150,7 @@ async function tauriBridge(): Promise<Bridge> {
     deleteChannel: (channel) => invoke("delete_channel", { channel }),
     orderChannels: (channels) => invoke("order_channels", { channels }),
     setAdmin: (member, admin) => invoke("set_admin", { member, admin }),
+    removeMember: (member) => invoke("remove_member", { member }),
     deleteGroup: () => invoke("delete_group"),
     messages: (channel, before, limit) =>
       invoke("messages", { channel, beforeTs: before?.ts ?? null, beforeId: before?.id ?? null, limit: limit ?? 50 }),
@@ -151,6 +159,7 @@ async function tauriBridge(): Promise<Bridge> {
     deleteMessage: (id) => invoke("delete_message", { id }),
     pinMessage: (id, pinned) => invoke("pin_message", { id, pinned }),
     pinned: (channel) => invoke("pinned", { channel }),
+    search: (query, channel) => invoke("search", { query, channel }),
     notify: (title, body, channel) => invoke("notify", { title, body, channel }),
     onOpenChannel: (handler) => listen<string>("wired-open", (e) => handler(e.payload)),
     members: () => invoke("members"),
@@ -186,6 +195,7 @@ async function tauriBridge(): Promise<Bridge> {
     fileUrl: async (hash) => asUrl(await invoke<string | null>("file_path", { hash })),
     mediaUrl: (hash, mime) => invoke("media_url", { hash, mime }),
     fileHead: (hash) => invoke("file_head", { hash }),
+    fileText: (hash) => invoke("file_text", { hash }),
     openFile: (hash, name) => invoke("open_file", { hash, name }),
     saveFile: (hash, name) => invoke("save_file", { hash, name }),
     openFilesFolder: () => invoke("open_files_folder"),

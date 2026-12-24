@@ -25,8 +25,8 @@ use tauri::{
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::{RwLock, broadcast::error::RecvError};
 use wired_core::{
-    ChannelInfo, GroupInfo, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options,
-    Status,
+    ChannelInfo, Found, GroupInfo, Member, MessagePage, MessageView, Network, Node, NodeEvent,
+    Options, Status,
 };
 
 const MAIN: &str = "main";
@@ -163,6 +163,23 @@ async fn set_admin(state: State<'_, AppState>, member: String, admin: bool) -> R
     node(&state)
         .await
         .set_admin(&member, admin)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_member(state: State<'_, AppState>, member: String) -> Res<()> {
+    node(&state)
+        .await
+        .remove_member(&member)
+        .map_err(|e| e.to_string())
+}
+
+/// Messages with these words, in one channel or in all of them.
+#[tauri::command]
+async fn search(state: State<'_, AppState>, query: String, channel: Option<String>) -> Res<Found> {
+    node(&state)
+        .await
+        .search(&query, channel.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -499,6 +516,8 @@ pub fn run() {
             delete_channel,
             order_channels,
             set_admin,
+            remove_member,
+            search,
             delete_group,
             load_appearance,
             save_appearance,
@@ -513,6 +532,7 @@ pub fn run() {
             files::download,
             files::file_path,
             files::file_head,
+            files::file_text,
             files::open_file,
             files::save_file,
             files::open_files_folder,

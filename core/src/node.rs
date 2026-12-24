@@ -30,6 +30,7 @@ use tokio::{
     sync::{broadcast, mpsc},
     task::JoinHandle,
 };
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{
     event::{
@@ -61,6 +62,13 @@ const FIRST_VOICE_CHANNEL: &str = "voice";
 const MAX_AUDIO_PACKET: usize = 1200;
 /// Kept after a group is deleted, so members who were offline learn about it.
 const TOMBSTONE: &str = "tombstone:";
+/// Where our own numbering stopped in a group we were removed from. Coming back
+/// continues from there, because the others still have what we wrote.
+const LEFT_AT: &str = "left_at:";
+/// The biggest text file that can be copied whole.
+const MAX_COPIED_TEXT: u64 = 1024 * 1024;
+/// How many messages a search returns.
+const MAX_FOUND: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -158,6 +166,14 @@ pub enum FileState {
     Remote,
 }
 
+/// What a search came up with, newest first.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Found {
+    pub messages: Vec<MessageView>,
+    /// There were more than fit.
+    pub more: bool,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct MessagePage {
     pub messages: Vec<MessageView>,
@@ -191,6 +207,8 @@ pub struct Status {
     pub joining: bool,
     /// The name of a group that was just deleted by its owner.
     pub deleted_group: Option<String>,
+    /// The name of a group we were just removed from.
+    pub removed_from: Option<String>,
 }
 
 /// Pushed to the UI as things change.
@@ -335,6 +353,13 @@ struct Ticket {
     group_name: String,
     token: String,
     inviter: EndpointAddr,
+}
+
+/// See [`LEFT_AT`].
+#[derive(Serialize, Deserialize, Default)]
+struct LeftAt {
+    seq: u64,
+    ts: i64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -555,6 +580,8 @@ impl Node {
             wanted: Mutex::new(HashSet::new()),
         });
         inner.reload_state();
+        // An older version may have received our removal without understanding it.
+        inner.finish_if_removed(false);
         inner.sweep_files();
         inner.keep_what_was_there();
         inner.make_room();
@@ -628,6 +655,7 @@ impl Node {
             group: state.group.clone(),
             joining: state.group.is_none() && inner.pending_join().is_some(),
             deleted_group: inner.store.get("deleted_group").ok().flatten(),
+            removed_from: inner.store.get("removed_from").ok().flatten(),
         }
     }
 
@@ -644,6 +672,7 @@ impl Node {
         let group_name = clean_name(group_name, "The group name")?;
         let my_name = clean_name(my_name, "Your name")?;
         inner.store.delete("deleted_group")?;
+        inner.store.delete("removed_from")?;
         inner.store.set("group", &random_hex(16))?;
         inner.store.set("my_name", &my_name)?;
         inner.write(Body::Genesis {
@@ -732,6 +761,7 @@ impl Node {
             bail!("That group was deleted.");
         }
         inner.store.delete("deleted_group")?;
+        inner.store.delete("removed_from")?;
         inner.store.set("group", &ticket.group)?;
         inner.store.set("my_name", &my_name)?;
         inner.save_addr(&ticket.inviter);
@@ -898,6 +928,34 @@ impl Node {
             member: member.into(),
             admin,
         })?;
+        Ok(())
+    }
+
+    /// Takes someone out of the group. The owner can remove anyone else, admins
+    /// only regular members. The group is erased on their computer; what they
+    /// wrote stays for the others.
+    pub fn remove_member(&self, member: &str) -> anyhow::Result<()> {
+        let joined = {
+            let state = self.0.state.lock().unwrap();
+            if !state.is_member(member) {
+                bail!("They're not in this group.");
+            }
+            if !state.can_remove(&self.0.me, member) {
+                bail!(if state.can_manage(&self.0.me) {
+                    "Only the owner can remove an admin."
+                } else {
+                    "Only the owner and admins can remove people."
+                });
+            }
+            state.joined.get(member).copied().unwrap_or(0)
+        };
+        // Their clock may be ahead of ours: this has to come after they joined.
+        self.0.write_after(
+            Body::Remove {
+                member: member.into(),
+            },
+            joined,
+        )?;
         Ok(())
     }
 
@@ -1339,6 +1397,18 @@ impl Node {
         files::head_text(&path, max.min(64 * 1024))
     }
 
+    /// All of a text file, for copying. `None` if it isn't text.
+    pub fn file_text(&self, hash: &str) -> anyhow::Result<Option<String>> {
+        let path = self
+            .0
+            .local_file(hash)
+            .ok_or_else(|| anyhow!("That file isn't downloaded yet."))?;
+        if fs::metadata(&path)?.len() > MAX_COPIED_TEXT {
+            bail!("That file is too big to copy. Save it instead.");
+        }
+        files::head_text(&path, MAX_COPIED_TEXT as usize)
+    }
+
     pub fn members(&self) -> Vec<Member> {
         let inner = &self.0;
         let state = inner.state.lock().unwrap();
@@ -1383,24 +1453,53 @@ impl Node {
             rows.remove(0);
         }
         let read = inner.read_marker(channel);
-        let first_unread = inner
-            .store
-            .unread(channel, read, &inner.me)?
-            .iter()
-            .find(|row| {
-                inner
-                    .state
-                    .lock()
-                    .unwrap()
-                    .is_member(&row.event.payload.author)
-            })
-            .map(|row| row.event.id.clone());
+        let unread = inner.store.unread(channel, read, &inner.me)?;
+        let first_unread = {
+            let state = inner.state.lock().unwrap();
+            unread
+                .into_iter()
+                .find(|(_, author, ts)| state.author_name(author, *ts).is_some())
+                .map(|(id, ..)| id)
+        };
         let messages = rows.iter().filter_map(|row| inner.view(row)).collect();
         Ok(MessagePage {
             messages,
             has_more,
             first_unread,
         })
+    }
+
+    /// The newest messages with every word of `query` in their text or file
+    /// names, in one channel or in all of them. Upper case and accents don't
+    /// matter.
+    pub fn search(&self, query: &str, channel: Option<&str>) -> anyhow::Result<Found> {
+        let words: Vec<String> = plain(query).split_whitespace().map(String::from).collect();
+        let mut found = Found::default();
+        if words.is_empty() {
+            return Ok(found);
+        }
+        let ids = self.0.store.search(channel, |text, files| {
+            let mut all = plain(text);
+            for file in files {
+                all.push('\n');
+                all.push_str(&plain(&file.name));
+            }
+            words.iter().all(|w| all.contains(w.as_str()))
+        })?;
+        for id in ids {
+            let Some(row) = self.0.store.message(&id)? else {
+                continue;
+            };
+            let Some(message) = self.0.view(&row) else {
+                continue;
+            };
+            if found.messages.len() == MAX_FOUND {
+                found.more = true;
+                break;
+            }
+            found.messages.push(message);
+        }
+        Ok(found)
     }
 
     /// Marks everything currently in `channel` as seen.
@@ -1422,7 +1521,7 @@ impl Node {
             let state = inner.state.lock().unwrap();
             let n = unread
                 .iter()
-                .filter(|r| state.is_member(&r.event.payload.author))
+                .filter(|(_, author, ts)| state.author_name(author, *ts).is_some())
                 .count();
             if n > 0 {
                 counts.insert(channel.id, n);
@@ -2010,7 +2109,13 @@ impl Inner {
         let Some(group) = self.group_id() else { return };
         let events = self.store.control_events().unwrap_or_default();
         let state = GroupState::build(&group, &events);
-        if state.is_member(&self.me) {
+        // Done joining once the invite we're joining with is known. Being a
+        // member isn't enough: coming back, we first see that we once were.
+        if state.is_member(&self.me)
+            && self
+                .pending_join()
+                .is_some_and(|p| state.has_arrived(&self.me, &p.token))
+        {
             let _ = self.store.delete("pending_join");
         }
         // Leave a voice channel that was deleted.
@@ -2060,17 +2165,23 @@ impl Inner {
 
     /// Writes, signs and stores a new event of ours, then sends it to everyone connected.
     fn write(&self, body: Body) -> anyhow::Result<Event> {
+        self.write_after(body, 0)
+    }
+
+    /// Like [`Inner::write`], dated later than `ts` even if our clock is behind.
+    fn write_after(&self, body: Body, ts: i64) -> anyhow::Result<Event> {
         let group = self
             .group_id()
             .ok_or_else(|| anyhow!("Join or create a group first."))?;
         let is_message = matches!(body, Body::Message { .. });
         let about_message = body.target().is_some();
+        let left = self.left_at(&group);
         let payload = Payload {
             v: FORMAT_VERSION,
-            group,
             author: self.me.clone(),
-            seq: self.store.next_seq(&self.me)?,
-            ts: now_ms(),
+            seq: self.store.next_seq(&self.me)?.max(left.seq + 1),
+            ts: now_ms().max(ts + 1).max(left.ts + 1),
+            group,
             body,
         };
         let event = SignedEvent::create(&self.secret, &payload).verify()?;
@@ -2087,6 +2198,7 @@ impl Inner {
         for peer in peers {
             self.push_author(&peer, &self.me);
         }
+        self.hang_up_on_removed();
         self.finish_if_deleted();
         Ok(event)
     }
@@ -2159,7 +2271,7 @@ impl Inner {
             .collect();
         let pins = self.store.pins_of(&row.event.id).unwrap_or_default();
         let state = self.state.lock().unwrap();
-        let name = state.members.get(&p.author)?.clone();
+        let name = state.author_name(&p.author, p.ts)?.clone();
         // The last member to pin or unpin it decides.
         let pinned = pins
             .iter()
@@ -2176,7 +2288,7 @@ impl Inner {
                         } if c == channel => {
                             let author = Author {
                                 id: q.author.clone(),
-                                name: state.members.get(&q.author)?.clone(),
+                                name: state.author_name(&q.author, q.ts)?.clone(),
                             };
                             Some((author, quote(&text), files.len()))
                         }
@@ -2365,7 +2477,9 @@ impl Inner {
         }
 
         self.pass_on(from, &author);
+        self.hang_up_on_removed();
         self.finish_if_deleted();
+        self.finish_if_removed(false);
         self.retry_wanted();
     }
 
@@ -2442,37 +2556,140 @@ impl Inner {
         else {
             return;
         };
-        let _ = self.store.wipe(TOMBSTONE);
-        self.wanted.lock().unwrap().clear();
-        for hash in self.files.hashes() {
-            self.files.remove(&hash);
-        }
+        self.erase_group();
         if let Ok(json) = serde_json::to_string(&proof.event.signed) {
             let _ = self.store.set(&format!("{TOMBSTONE}{group}"), &json);
         }
         let _ = self.store.set("deleted_group", &name.unwrap_or_default());
+        self.leave_everyone(b"group deleted");
+    }
+
+    /// Erases the group and its files from this computer.
+    fn erase_group(&self) {
+        let _ = self.store.wipe(&[TOMBSTONE, LEFT_AT]);
+        self.wanted.lock().unwrap().clear();
+        for hash in self.files.hashes() {
+            self.files.remove(&hash);
+        }
         *self.state.lock().unwrap() = GroupState::default();
         *self.voice.lock().unwrap() = VoicePresence::default();
+    }
 
-        // Give queued frames a moment to go out, then hang up.
-        let peers: Vec<Connection> = self
+    /// Hangs up on everyone, after the group is gone from this computer.
+    fn leave_everyone(&self, why: &'static [u8]) {
+        let peers = self
             .peers
             .lock()
             .unwrap()
             .values()
             .map(|p| p.conn.clone())
             .collect();
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                for conn in peers {
-                    conn.close(4u32.into(), b"group deleted");
-                }
-            });
-        }
+        hang_up_soon(peers, 4, why);
         self.emit(NodeEvent::Group);
         self.emit(NodeEvent::Channels);
         self.emit(NodeEvent::Members);
+    }
+
+    fn left_at(&self, group: &str) -> LeftAt {
+        self.store
+            .get(&format!("{LEFT_AT}{group}"))
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    /// If we were removed, the group is erased here. A removal from before we
+    /// joined again doesn't count, unless the person who invited us says the
+    /// invite is no good (`refused`).
+    fn finish_if_removed(&self, refused: bool) {
+        let Some(group) = self.group_id() else { return };
+        let (gone, name) = {
+            let state = self.state.lock().unwrap();
+            let Some(gone) = state.removed.get(&self.me).cloned() else {
+                return;
+            };
+            (gone, state.group.as_ref().map(|g| g.name.clone()))
+        };
+        let came_back = self
+            .store
+            .control_events()
+            .unwrap_or_default()
+            .iter()
+            .any(|e| {
+                let p = &e.event.payload;
+                p.author == self.me && p.ts > gone.ts && matches!(p.body, Body::Join { .. })
+            });
+        if came_back && !refused {
+            return;
+        }
+        let left = LeftAt {
+            seq: self.store.next_seq(&self.me).unwrap_or(1) - 1,
+            ts: gone.ts,
+        };
+        self.erase_group();
+        if let Ok(json) = serde_json::to_string(&left) {
+            let _ = self.store.set(&format!("{LEFT_AT}{group}"), &json);
+        }
+        let _ = self.store.set("removed_from", &name.unwrap_or_default());
+        self.leave_everyone(b"removed");
+    }
+
+    /// What shows `who` that they were removed: the events that decide who's
+    /// in the group and who's an admin, up to the removal. Nothing newer.
+    fn removal_proof(&self, who: &str) -> Option<Frame> {
+        let last = self.state.lock().unwrap().removed.get(who)?.event.clone();
+        let all = self.store.control_events().ok()?;
+        let until = all.iter().position(|e| e.event.id == last)?;
+        let used: HashSet<String> = all[..until]
+            .iter()
+            .filter_map(|e| match &e.event.payload.body {
+                Body::Join { token, .. } => Some(token_hash(token)),
+                _ => None,
+            })
+            .collect();
+        let events = all
+            .into_iter()
+            .take(until + 1)
+            .filter(|e| match &e.event.payload.body {
+                Body::Invite { token_hash, .. } => used.contains(token_hash),
+                body => decides_membership(body),
+            })
+            .map(|e| e.event.signed)
+            .collect();
+        Some(Frame::Events {
+            events,
+            erased: Vec::new(),
+        })
+    }
+
+    /// Tells connected people who were just removed, and stops talking to them.
+    fn hang_up_on_removed(&self) {
+        let removed: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            let peers = self.peers.lock().unwrap();
+            peers
+                .keys()
+                .filter(|id| state.removed.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        let mut conns = Vec::new();
+        for id in removed {
+            let proof = self.removal_proof(&id);
+            // Off the list at once, so nothing written from now on reaches them.
+            if let Some(peer) = self.peers.lock().unwrap().remove(&id) {
+                if let Some(proof) = proof {
+                    let _ = peer.tx.try_send(proof);
+                }
+                conns.push(peer.conn);
+            }
+        }
+        if !conns.is_empty() {
+            hang_up_soon(conns, 5, b"removed");
+            self.emit(NodeEvent::Members);
+            self.emit(NodeEvent::Voice);
+        }
     }
 
     /// Connects to members we're not connected to (and, while joining, the inviter).
@@ -2490,9 +2707,16 @@ impl Inner {
                     targets.push((pending.inviter, Some(pending.token)));
                 }
             } else {
+                // Still holding an invite: we were a member before, and the
+                // person who invited us needs to see it to let us back in.
+                let pending = self.pending_join();
                 for id in state.members.keys() {
                     if *id != self.me && !peers.contains_key(id) {
-                        targets.push((id.clone(), None));
+                        let token = pending
+                            .as_ref()
+                            .filter(|p| p.inviter == *id)
+                            .map(|p| p.token.clone());
+                        targets.push((id.clone(), token));
                     }
                 }
             }
@@ -2585,15 +2809,17 @@ impl Inner {
             }
         };
         if let Frame::Events { events, .. } = theirs {
-            // They deleted the group. Only the deletion itself is accepted here.
+            // They deleted the group, or we were removed from it. Only what
+            // proves that is accepted here.
+            let refused = self.pending_join().is_some_and(|p| p.inviter == remote);
             for signed in events {
-                if signed
-                    .verify()
-                    .is_ok_and(|e| e.payload.body == Body::DeleteGroup)
-                {
+                if signed.verify().is_ok_and(|e| {
+                    e.payload.body == Body::DeleteGroup || decides_membership(&e.payload.body)
+                }) {
                     self.ingest(signed, &remote);
                 }
             }
+            self.finish_if_removed(refused);
             conn.close(0u32.into(), b"bye");
             return Ok(());
         }
@@ -2625,6 +2851,17 @@ impl Inner {
                     || (i_dialed && pending.is_some_and(|p| p.inviter == remote)))
         };
         if !allowed {
+            if !i_dialed
+                && their_group == group
+                && let Some(proof) = self.removal_proof(&remote)
+            {
+                write_frame(&mut send, &proof).await?;
+                send.finish()?;
+                tokio::time::timeout(Duration::from_secs(5), conn.closed())
+                    .await
+                    .ok();
+                return Ok(());
+            }
             conn.close(2u32.into(), b"not a member");
             bail!("refused {remote}");
         }
@@ -2738,6 +2975,38 @@ struct Stored {
     finished: std::time::SystemTime,
     hash: String,
     size: u64,
+}
+
+/// The events that say who's in the group, and who may remove whom.
+fn decides_membership(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::Genesis { .. }
+            | Body::Invite { .. }
+            | Body::Join { .. }
+            | Body::Role { .. }
+            | Body::Remove { .. }
+    )
+}
+
+/// Gives queued frames a moment to go out, then hangs up.
+fn hang_up_soon(conns: Vec<Connection>, code: u32, why: &'static [u8]) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            for conn in conns {
+                conn.close(code.into(), why);
+            }
+        });
+    }
+}
+
+/// Lower case and without accents, for searching.
+fn plain(text: &str) -> String {
+    text.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// The start of a message's text on one line, for reply quotes.

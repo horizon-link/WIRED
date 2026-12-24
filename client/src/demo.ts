@@ -35,6 +35,11 @@ function demoPicture(): string {
   return canvas.toDataURL("image/png");
 }
 
+const DEMO_TEXT = `popcorn, the salted kind
+two big bottles of something fizzy
+an extension cord, because the one by the window is too short to reach the projector and the table at once
+napkins`;
+
 const DEMO_CODE = `use std::time::Duration;
 
 /// Retries a connection until it works.
@@ -55,7 +60,7 @@ const DAY = 86_400_000;
 
 export function demoBridge(preset: string | null): Bridge {
   const me = { id: "me", name: "you" };
-  let status: Status = { id: me.id, name: null, group: null, joining: false, deleted_group: null };
+  let status: Status = { id: me.id, name: null, group: null, joining: false, deleted_group: null, removed_from: null };
   let channels: Channel[] = [];
   let members: Member[] = [];
   const messages: Message[] = [];
@@ -197,6 +202,7 @@ export function demoBridge(preset: string | null): Bridge {
       group: { id: "g", name, created_by: me.id },
       joining: false,
       deleted_group: null,
+      removed_from: null,
     };
     channels = [
       { id: "chat", name: "chat" },
@@ -258,6 +264,9 @@ export function demoBridge(preset: string | null): Bridge {
       withFiles(msg("chat", kei, "whole season, grab it when you can", 10), [
         addFile("season-1.mkv", "video/x-matroska", 2.3 * 1024 ** 3, null, false),
         addFile("setup.exe", "application/x-msdownload", 48 * 1024 ** 2, null, false),
+      ]),
+      withFiles(msg("chat", rei, "what we still need", 8), [
+        addFile("shopping list.txt", "text/plain", DEMO_TEXT.length, null, true, DEMO_TEXT),
       ]),
       msg("chat", kei, "you around later?", 5),
       msg(
@@ -322,6 +331,20 @@ export function demoBridge(preset: string | null): Bridge {
     setAdmin: async (id, admin) => {
       members = members.map((m) => (m.id === id ? { ...m, admin } : m));
       emit({ type: "members" });
+    },
+    removeMember: async (id) => {
+      members = members.filter((m) => m.id !== id);
+      voice.members = voice.members.filter((m) => m.id !== id);
+      emit({ type: "members" });
+    },
+    search: async (query, channel) => {
+      const plain = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+      const words = plain(query).split(/\s+/).filter(Boolean);
+      const hits = messages
+        .filter((m) => words.length > 0 && (channel === null || m.channel === channel))
+        .filter((m) => words.every((w) => plain([m.text, ...m.files.map((f) => f.name)].join("\n")).includes(w)))
+        .sort((a, b) => b.ts - a.ts);
+      return { messages: hits.slice(0, 50), more: hits.length > 50 };
     },
     deleteGroup: async () => {
       status = { ...status, group: null, deleted_group: status.group?.name ?? null };
@@ -461,6 +484,7 @@ export function demoBridge(preset: string | null): Bridge {
     onFileDrop: null,
     mediaUrl: async (hash) => files.get(hash)?.url ?? null,
     fileHead: async (hash) => files.get(hash)?.text ?? null,
+    fileText: async (hash) => files.get(hash)?.text ?? null,
     openFile: async () => {
       throw "The demo can't open files. Use the desktop app.";
     },

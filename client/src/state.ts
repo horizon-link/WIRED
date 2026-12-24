@@ -50,12 +50,14 @@ export function order(a: Message, b: Message): number {
 }
 
 /** Adds messages in time order (late arrivals slot into their place), without duplicates. */
-export function merge(existing: Message[], incoming: Message[]): Message[] {
+export function merge(existing: Message[], incoming: Message[], limit = MAX_MESSAGES_PER_CHANNEL): Message[] {
   const seen = new Set(existing.map((m) => m.id));
   const fresh = incoming.filter((m) => !seen.has(m.id));
   if (fresh.length === 0) return existing;
   const all = [...existing, ...fresh].sort(order);
-  return all.length > MAX_MESSAGES_PER_CHANNEL ? all.slice(all.length - MAX_MESSAGES_PER_CHANNEL) : all;
+  // Never drops what's already open further up.
+  const keep = Math.max(limit, existing.length);
+  return all.length > keep ? all.slice(all.length - keep) : all;
 }
 
 let localId = 0;
@@ -173,7 +175,7 @@ export function reducer(state: ChatState, action: Action): ChatState {
     case "history": {
       const existing = state.messages[action.channelId] ?? [];
       const keepLocal = action.mode === "latest" ? existing.filter((m) => m.system) : existing;
-      const messages = merge(keepLocal, action.page.messages);
+      const messages = merge(keepLocal, action.page.messages, action.mode === "older" ? Infinity : undefined);
       const divider =
         action.mode === "latest" && state.divider[action.channelId] == null
           ? action.page.first_unread

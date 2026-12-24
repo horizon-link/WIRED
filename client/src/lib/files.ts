@@ -68,7 +68,12 @@ const CODE = new Set([
   "gradle",
   "dockerfile",
   "makefile",
+  "svg",
 ]);
+
+/** Not worth trying to read as text, even when small. */
+const NOT_TEXT = new Set(["pdf", "rtf", "ps", "eps", "zip", "gz", "7z", "rar", "exe", "msi", "docx", "xlsx", "pptx"]);
+const MAX_TEXT_GUESS = 1024 * 1024;
 
 const EXT_LANG: Record<string, string> = {
   h: "c",
@@ -103,6 +108,7 @@ const EXT_LANG: Record<string, string> = {
   csv: "plaintext",
   patch: "diff",
   gd: "python",
+  svg: "xml",
   ex: "elixir",
   exs: "elixir",
 };
@@ -123,8 +129,23 @@ export function fileKind(file: Pick<FileView, "name" | "mime">): FileKind {
   return "file";
 }
 
+/** Whether to show the start of it. What isn't really text falls back to a plain file. */
+export function mayBeText(file: Pick<FileView, "name" | "mime" | "size">): boolean {
+  const kind = fileKind(file);
+  if (kind !== "file") return kind === "code";
+  if (file.size === 0 || NOT_TEXT.has(extension(file.name))) return false;
+  return file.mime.toLowerCase().startsWith("text/") || file.size <= MAX_TEXT_GUESS;
+}
+
+/** Long lines of writing wrap. Code, tables and logs scroll sideways. */
+export function wrapsLines(name: string): boolean {
+  const lang = languageFor(name);
+  return lang === "markdown" || (lang === "plaintext" && !["csv", "tsv", "log"].includes(extension(name)));
+}
+
 /** The highlight.js language for a file name. */
 export function languageFor(name: string): string {
   const ext = extension(name);
+  if (!CODE.has(ext)) return "plaintext";
   return EXT_LANG[ext] ?? ext;
 }

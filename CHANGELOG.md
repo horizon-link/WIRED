@@ -5,6 +5,19 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Search messages and file names, in one channel or in all of them. Ctrl+F opens it, and results take you to the message.
+- The owner and admins can remove someone from the group, from their card. The group is erased on their computer, their messages stay, and they need a new invite to come back. Everyone in the group needs this version for it to work.
+- Text files show a preview like code does, whatever their extension.
+- A Copy button on code and text previews, and on code blocks in messages. For a file, it copies all of it.
+
+### Fixed
+
+- Scrolling up works past the last 1000 messages.
+- Opening and scrolling a channel with thousands of messages is fast again.
+- Catching up on thousands of messages no longer freezes the app, and "While you were away" shows the latest ones even when there are more than 100.
+
 ## [0.13.0] - 2026-12-24
 
 ### Added

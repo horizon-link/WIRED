@@ -8,7 +8,8 @@ use serde::Serialize;
 
 use crate::{event::Body, files::FileRef, store::StoredEvent};
 
-/// A join may arrive a little after its invite expired because of clock drift.
+/// Room for clocks that don't quite agree, like a join that seems to come a
+/// little after its invite expired.
 const CLOCK_SLACK_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -26,6 +27,16 @@ pub struct ChannelInfo {
     pub voice: bool,
 }
 
+/// Someone who was taken out of the group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Removed {
+    /// Their name back then, for the messages they left.
+    pub name: String,
+    pub ts: i64,
+    /// The id of the event that removed them.
+    pub event: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct GroupState {
     pub group: Option<GroupInfo>,
@@ -37,14 +48,20 @@ pub struct GroupState {
     pub joined: BTreeMap<String, i64>,
     /// Members the owner made admins. The owner isn't listed here.
     pub admins: BTreeSet<String>,
+    /// People who were removed and haven't come back.
+    pub removed: BTreeMap<String, Removed>,
     pub channels: Vec<ChannelInfo>,
     /// Deleted channels. Their messages are erased wherever they turn up.
     pub deleted_channels: HashSet<String>,
     /// The owner deleted the group.
     pub deleted: bool,
     order: Vec<String>,
-    invites: HashMap<String, i64>,
+    /// token hash → when it expires and who made it
+    invites: HashMap<String, (i64, String)>,
+    /// token hash → who joined with it (nobody, once that person was removed)
     used_invites: HashMap<String, String>,
+    /// Every (person, token hash) that showed up with a known invite.
+    arrived: HashSet<(String, String)>,
 }
 
 pub fn token_hash(token: &str) -> String {
@@ -55,7 +72,8 @@ impl GroupState {
     /// `events` must be the group's non-message events ordered by `(ts, id)`.
     ///
     /// The owner (who created the group) and admins manage channels. Only the
-    /// owner hands out admin and can delete the group.
+    /// owner hands out admin and can delete the group. Admins can remove members,
+    /// and the owner can remove admins too.
     pub fn build(group_id: &str, events: &[StoredEvent]) -> Self {
         let mut state = Self::default();
         for stored in events {
@@ -66,6 +84,12 @@ impl GroupState {
             let member = state.members.contains_key(&p.author);
             let manager = state.can_manage(&p.author);
             let owner = state.is_owner(&p.author);
+            if let Body::Join { token, .. } = &p.body {
+                let hash = self::token_hash(token);
+                if state.invites.contains_key(&hash) {
+                    state.arrived.insert((p.author.clone(), hash));
+                }
+            }
             match &p.body {
                 Body::Genesis { group_name, name } if state.group.is_none() => {
                     state.group = Some(GroupInfo {
@@ -80,19 +104,22 @@ impl GroupState {
                     token_hash,
                     expires,
                 } if member => {
-                    state.invites.insert(token_hash.clone(), *expires);
+                    state
+                        .invites
+                        .insert(token_hash.clone(), (*expires, p.author.clone()));
                 }
                 Body::Join { token, name } if !member => {
                     let hash = self::token_hash(token);
                     let valid = state
                         .invites
                         .get(&hash)
-                        .is_some_and(|expires| p.ts <= expires + CLOCK_SLACK_MS)
+                        .is_some_and(|(expires, _)| p.ts <= expires + CLOCK_SLACK_MS)
                         && !state.used_invites.contains_key(&hash);
                     if valid {
                         state.used_invites.insert(hash, p.author.clone());
                         state.members.insert(p.author.clone(), name.clone());
                         state.joined.insert(p.author.clone(), p.ts);
+                        state.removed.remove(&p.author);
                     }
                 }
                 Body::Profile { name } if member => {
@@ -139,6 +166,29 @@ impl GroupState {
                         state.admins.remove(member);
                     }
                 }
+                Body::Remove { member } if state.can_remove(&p.author, member) => {
+                    let name = state.members.remove(member).unwrap_or_default();
+                    state.joined.remove(member);
+                    state.avatars.remove(member);
+                    state.admins.remove(member);
+                    // Neither the invite they used nor the ones they made
+                    // and nobody used yet can bring them back.
+                    for who in state.used_invites.values_mut().filter(|w| *w == member) {
+                        who.clear();
+                    }
+                    let used = &state.used_invites;
+                    state
+                        .invites
+                        .retain(|hash, (_, by)| by != member || used.contains_key(hash));
+                    state.removed.insert(
+                        member.clone(),
+                        Removed {
+                            name,
+                            ts: p.ts,
+                            event: stored.event.id.clone(),
+                        },
+                    );
+                }
                 Body::DeleteGroup if owner => {
                     state.deleted = true;
                 }
@@ -169,6 +219,29 @@ impl GroupState {
         self.members.contains_key(key)
     }
 
+    /// The owner can remove anyone else, admins only regular members.
+    pub fn can_remove(&self, who: &str, member: &str) -> bool {
+        self.is_member(member)
+            && who != member
+            && (self.is_owner(who) || (self.admins.contains(who) && !self.can_manage(member)))
+    }
+
+    /// The name to show on something `author` wrote at `ts`. People who were
+    /// removed keep it on what they wrote before that.
+    pub fn author_name(&self, author: &str, ts: i64) -> Option<&String> {
+        self.members.get(author).or_else(|| {
+            self.removed
+                .get(author)
+                .filter(|r| ts <= r.ts + CLOCK_SLACK_MS)
+                .map(|r| &r.name)
+        })
+    }
+
+    /// Whether `who` showed up with this invite, and the invite is known.
+    pub fn has_arrived(&self, who: &str, token: &str) -> bool {
+        self.arrived.contains(&(who.into(), token_hash(token)))
+    }
+
     /// Can someone holding `token` join (or finish joining) now?
     /// A token is accepted again for the same person, so a newcomer whose
     /// first connection dropped can still finish.
@@ -177,7 +250,7 @@ impl GroupState {
         let open = self
             .invites
             .get(&hash)
-            .is_some_and(|expires| now <= *expires + CLOCK_SLACK_MS);
+            .is_some_and(|(expires, _)| now <= *expires + CLOCK_SLACK_MS);
         match self.used_invites.get(&hash) {
             Some(user) => user == who,
             None => open,
@@ -363,5 +436,107 @@ mod tests {
 
         log.add(&owner, Body::DeleteGroup);
         assert!(log.state().deleted);
+    }
+
+    fn remove(who: &SecretKey) -> Body {
+        Body::Remove {
+            member: key_hex(&who.public()),
+        }
+    }
+
+    /// `by` invites `who`, who joins.
+    fn join(log: &mut Log, by: &SecretKey, who: &SecretKey, token: &str) {
+        log.add(
+            by,
+            Body::Invite {
+                token_hash: token_hash(token),
+                expires: i64::MAX / 2,
+            },
+        );
+        log.add(
+            who,
+            Body::Join {
+                token: token.into(),
+                name: token.into(),
+            },
+        );
+    }
+
+    #[test]
+    fn who_can_remove_whom() {
+        let [owner, kei, mika, rei] = std::array::from_fn(|_| SecretKey::generate());
+        let id = |k: &SecretKey| key_hex(&k.public());
+        let mut log = group(&owner, &kei);
+        join(&mut log, &owner, &mika, "mika");
+        join(&mut log, &owner, &rei, "rei");
+
+        log.add(&mika, remove(&rei));
+        assert!(log.state().is_member(&id(&rei)), "members can't");
+
+        for admin in [&kei, &mika] {
+            log.add(
+                &owner,
+                Body::Role {
+                    member: id(admin),
+                    admin: true,
+                },
+            );
+        }
+        log.add(&kei, remove(&owner));
+        log.add(&kei, remove(&mika));
+        log.add(&owner, remove(&owner));
+        let state = log.state();
+        assert!(state.is_member(&id(&owner)));
+        assert!(
+            state.is_member(&id(&mika)),
+            "admins can't remove each other"
+        );
+
+        log.add(&kei, remove(&rei));
+        log.add(&owner, remove(&mika));
+        let state = log.state();
+        assert!(!state.is_member(&id(&rei)));
+        assert!(!state.is_member(&id(&mika)));
+        assert!(!state.can_manage(&id(&mika)));
+        // What they wrote before keeps their name; what comes later doesn't show.
+        let gone = &state.removed[&id(&rei)];
+        assert_eq!(state.author_name(&id(&rei), gone.ts - 1).unwrap(), "rei");
+        assert!(
+            state
+                .author_name(&id(&rei), gone.ts + CLOCK_SLACK_MS + 1)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn only_a_new_invite_brings_someone_back() {
+        let (owner, kei) = (SecretKey::generate(), SecretKey::generate());
+        let id = key_hex(&kei.public());
+        let mut log = group(&owner, &kei);
+        // An invite kei made before leaving is no way back either.
+        log.add(
+            &kei,
+            Body::Invite {
+                token_hash: token_hash("own"),
+                expires: i64::MAX / 2,
+            },
+        );
+        log.add(&owner, remove(&kei));
+        for token in ["t", "own"] {
+            assert!(!log.state().invite_usable(token, &id, 0));
+            log.add(
+                &kei,
+                Body::Join {
+                    token: token.into(),
+                    name: "kei".into(),
+                },
+            );
+            assert!(!log.state().is_member(&id));
+        }
+        join(&mut log, &owner, &kei, "fresh");
+        let state = log.state();
+        assert!(state.is_member(&id));
+        assert!(state.removed.is_empty());
+        assert!(state.has_arrived(&id, "fresh"));
     }
 }

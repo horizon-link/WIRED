@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { coalesce } from "../lib/coalesce";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { HELP_LINES, MARKDOWN_GUIDE, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
 import { expireTyping, startTyping, stopTyping, typingText, type Typing } from "../lib/typing";
-import { MAX_REPLIES, type Channel, type Member, type Message, type Status } from "../types";
+import { MAX_REPLIES, type Channel, type Member, type Message, type MessagePage, type Status } from "../types";
 import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
 import { avatarHue, currentAppearance } from "../lib/appearance";
 import { gatherer, noticeFor, wantsNotice } from "../lib/notify";
@@ -16,6 +17,8 @@ import { DeleteMessageDialog } from "./MessageDialogs";
 import { jumpTo, MessageList, type MessageActions } from "./MessageList";
 import { Missed } from "./Missed";
 import { Pins } from "./Pins";
+import { RemoveMemberDialog } from "./RemoveMemberDialog";
+import { Search } from "./Search";
 import { SettingsDialog } from "./SettingsDialog";
 import { HeadphonesIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
 import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
@@ -57,6 +60,7 @@ export function Shell({ bridge, status }: Props) {
   const [pins, setPins] = useState<Message[]>([]);
   const [editingMessage, setEditingMessage] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Message | null>(null);
+  const [removing, setRemoving] = useState<Member | null>(null);
   const openPerson = useCallback((id: string, anchor: HTMLElement) => {
     setPerson((open) => (open?.id === id && open.anchor === anchor ? null : { id, anchor }));
   }, []);
@@ -64,8 +68,9 @@ export function Shell({ bridge, status }: Props) {
   const live = useRef(state);
   live.current = state;
 
-  const loadUnread = useCallback(
-    () => bridge.unread().then((unread) => dispatch({ type: "unread", unread })),
+  // Catching up brings a message at a time: count them together.
+  const loadUnread = useMemo(
+    () => coalesce(() => bridge.unread().then((unread) => dispatch({ type: "unread", unread }))),
     [bridge],
   );
   const loadChannels = useCallback(
@@ -235,22 +240,39 @@ export function Shell({ bridge, status }: Props) {
     }
   }
 
-  /** Scrolls to a message, loading older ones until it's there. */
+  /** Scrolls to a message in any channel, loading older ones until it's there. */
   async function goTo(message: Message): Promise<boolean> {
     const channel = message.channel;
     const here = () => {
       const view = live.current.view;
       return view?.kind === "channel" && view.id === channel;
     };
-    for (let pages = 0; pages < 10; pages++) {
-      if (jumpTo(message.id)) return true;
-      const oldest = (live.current.messages[channel] ?? []).find((m) => !m.system);
-      if (!here() || !oldest || !live.current.hasMore[channel]) return false;
-      const page = await bridge.messages(channel, { ts: oldest.ts, id: oldest.id }, 100);
-      dispatch({ type: "history", channelId: channel, page, mode: "older" });
-      await new Promise((done) => setTimeout(done, 50)); // let the list draw them
+    const drawn = () => new Promise((done) => setTimeout(done, 50));
+    if (!here()) {
+      dispatch({ type: "open", channelId: channel });
+      await drawn();
+      for (let i = 0; i < 100 && here() && !live.current.loaded[channel]; i++) await drawn();
+      await drawn();
     }
-    return jumpTo(message.id);
+    if (jumpTo(message.id)) return true;
+
+    // Collect the pages first, so the list is drawn once.
+    let oldest = (live.current.messages[channel] ?? []).find((m) => !m.system);
+    let more = live.current.hasMore[channel] ?? false;
+    const older: Message[] = [];
+    while (oldest && more && here() && older.length < 5000) {
+      const page: MessagePage = await bridge.messages(channel, { ts: oldest.ts, id: oldest.id }, 200);
+      older.unshift(...page.messages);
+      oldest = page.messages[0];
+      more = page.has_more;
+      if (page.messages.some((m) => m.id === message.id)) {
+        const all = { messages: older, has_more: more, first_unread: null };
+        dispatch({ type: "history", channelId: channel, page: all, mode: "older" });
+        await drawn();
+        return jumpTo(message.id);
+      }
+    }
+    return false;
   }
 
   const messageActions: MessageActions = {
@@ -755,6 +777,7 @@ export function Shell({ bridge, status }: Props) {
                     <span className="hash">#</span>
                     {active.name}
                   </h1>
+                  <Search bridge={bridge} channel={active} channels={textChannels} onGoTo={goTo} />
                   <Pins key={active.id} pins={pins} onUnpin={messageActions.onPin} onGoTo={goTo} />
                 </header>
 
@@ -827,6 +850,7 @@ export function Shell({ bridge, status }: Props) {
             )}
           </aside>
 
+          {removing && <RemoveMemberDialog bridge={bridge} member={removing} onClose={() => setRemoving(null)} />}
           {deleting && <DeleteMessageDialog bridge={bridge} message={deleting} onClose={() => setDeleting(null)} />}
           {dialog === "channel" && (
             <NewChannelDialog
@@ -868,6 +892,14 @@ export function Shell({ bridge, status }: Props) {
             onVolume={(v) => setVolume(person.id, v)}
             onMute={(m) => setMuted(person.id, m)}
             onAdmin={(admin) => setAdmin(personMember, admin)}
+            onRemove={
+              me?.creator || (me?.admin && !personMember.creator && !personMember.admin)
+                ? () => {
+                    setRemoving(personMember);
+                    closePerson();
+                  }
+                : undefined
+            }
             onClose={closePerson}
           />
         )}

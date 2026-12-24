@@ -77,6 +77,11 @@ pub enum Body {
         member: String,
         admin: bool,
     },
+    /// The owner or an admin takes someone out of the group. What they wrote
+    /// stays. They can come back with a new invite.
+    Remove {
+        member: String,
+    },
     RenameChannel {
         channel: String,
         name: String,
@@ -132,6 +137,7 @@ impl Body {
             Body::Channel { .. } => "channel",
             Body::Message { .. } => "message",
             Body::Role { .. } => "role",
+            Body::Remove { .. } => "remove",
             Body::RenameChannel { .. } => "rename_channel",
             Body::DeleteChannel { .. } => "delete_channel",
             Body::OrderChannels { .. } => "order_channels",
@@ -259,7 +265,7 @@ fn within_limits(body: &Body) -> bool {
         | Body::Pin {
             channel, message, ..
         } => channel.len() <= 64 && message.len() <= 64,
-        Body::Role { member, .. } => member.len() <= 64,
+        Body::Role { member, .. } | Body::Remove { member } => member.len() <= 64,
         Body::DeleteChannel { channel } => channel.len() <= 64,
         Body::OrderChannels { channels } => {
             channels.len() <= MAX_CHANNELS && channels.iter().all(|c| c.len() <= 64)

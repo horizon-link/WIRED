@@ -22,15 +22,16 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - Channels with full history, kept on each member's computer
 - Reply to up to 5 messages at once, and @mention people by name
 - Markdown: bold, italic, strike, spoilers, quotes, lists and headings
+- Search messages and file names, in one channel or all of them
 - Edit, delete and pin messages
 - Profile pictures, and seeing who's typing
 - Desktop notifications for all messages, mentions only or none
 - Messages sent while you're offline wait on your friends' computers and reach you the next time you're online together, with their original times and a "while you were away" view
 - If the person who wrote something is gone, any friend who has it passes it on
 - Single-use invites, and every message is signed by its author
-- The owner and admins manage channels. Deleting a channel or the whole group erases it, files included, from everyone's computer
+- The owner and admins manage channels and can remove people. Deleting a channel or the whole group erases it, files included, from everyone's computer
 - Connections are encrypted end to end and get through home routers on their own
-- Send files of any size, with previews for pictures, videos and code. Big files resume if the connection drops
+- Send files of any size, with previews for pictures, videos, code and text. Big files resume if the connection drops
 - Voice channels: join, talk, leave. Echo cancellation, and noise suppression with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)
 - Make it yours: six themes including a Windows XP style and your own color, and IRC, column or grouped messages
 

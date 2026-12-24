@@ -14,13 +14,15 @@ interface Props {
   onVolume: (volume: number) => void;
   onMute: (muted: boolean) => void;
   onAdmin: (admin: boolean) => void;
+  /** Missing when you can't remove them. */
+  onRemove?: () => void;
   onClose: () => void;
 }
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 /** A person's card: who they are, and what you can change for yourself. */
-export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVolume, onMute, onAdmin, onClose }: Props) {
+export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVolume, onMute, onAdmin, onRemove, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -110,6 +112,11 @@ export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVol
           {canGrant && (
             <button type="button" className="ghost" onClick={() => onAdmin(!member.admin)}>
               {member.admin ? "Remove admin" : "Make admin"}
+            </button>
+          )}
+          {onRemove && (
+            <button type="button" className="ghost danger-text" onClick={onRemove}>
+              Remove from group
             </button>
           )}
         </div>

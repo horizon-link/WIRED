@@ -1080,3 +1080,170 @@ async fn a_full_folder_from_before_the_limit_is_left_alone() {
     let a = open(dir.path()).await;
     assert_eq!(a.file_settings().limit, None);
 }
+
+fn found(node: &Node, query: &str, channel: Option<&str>) -> Vec<String> {
+    node.search(query, channel)
+        .unwrap()
+        .messages
+        .into_iter()
+        .map(|m| m.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn search_finds_messages_as_they_are_now() {
+    let da = TempDir::new().unwrap();
+    let a = open(da.path()).await;
+    a.create_group("friends", "ana").unwrap();
+    let music = a.create_channel("music").unwrap().id;
+    let chat = chat(&a);
+    a.send(&chat, "O café da manhã").unwrap();
+    a.send(&music, "a song about CAFE mornings").unwrap();
+    let edited = a.send(&chat, "meet at nine").unwrap();
+    a.edit_message(&edited.id, "meet at ten").unwrap();
+    let gone = a.send(&chat, "cafe secret").unwrap();
+    a.delete_message(&gone.id).unwrap();
+
+    // Newest first, whatever the case or accents, in one channel or all.
+    assert_eq!(
+        found(&a, "cafe", None),
+        ["a song about CAFE mornings", "O café da manhã"]
+    );
+    assert_eq!(found(&a, "CAFÉ", Some(&chat)), ["O café da manhã"]);
+    // Every word counts, in any order.
+    assert_eq!(found(&a, "manha cafe", None), ["O café da manhã"]);
+    assert!(found(&a, "cafe nine", None).is_empty());
+    // The edited text, not the old one.
+    assert!(found(&a, "nine", None).is_empty());
+    assert_eq!(found(&a, "ten", None), ["meet at ten"]);
+    assert!(found(&a, "  ", None).is_empty());
+
+    for i in 0..60 {
+        a.send(&chat, &format!("spam {i}")).unwrap();
+    }
+    let many = a.search("spam", None).unwrap();
+    assert!(many.more);
+    assert_eq!(many.messages.len(), 50);
+    assert_eq!(many.messages[0].text, "spam 59");
+}
+
+/// Someone else joins the group `host` is in.
+async fn joins(host: &Node, dir: &TempDir, name: &str) -> Node {
+    let node = open(dir.path()).await;
+    node.join(&host.create_invite(24).await.unwrap(), name)
+        .unwrap();
+    until("they finish joining", || {
+        !node.channels().is_empty() && node.members().iter().any(|m| m.me)
+    })
+    .await;
+    node
+}
+
+#[tokio::test]
+async fn removing_someone_erases_the_group_for_them_only() {
+    let (da, db, dc) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let (a, b) = pair(&da, &db).await;
+    let c = joins(&a, &dc, "mika").await;
+    until("all three are connected", || {
+        [&a, &b, &c].iter().all(|n| n.connected().len() == 2)
+    })
+    .await;
+    b.send(&chat(&b), "kei was here").unwrap();
+    until("everyone has it", || {
+        texts(&a) == ["kei was here"] && texts(&c) == ["kei was here"]
+    })
+    .await;
+    let (ana, kei) = (a.id().to_string(), b.id().to_string());
+
+    assert!(c.remove_member(&kei).is_err(), "members can't");
+    assert!(a.remove_member(&ana).is_err(), "not yourself");
+    a.set_admin(c.id(), true).unwrap();
+    until("c is an admin", || {
+        c.members().iter().any(|m| m.me && m.admin)
+    })
+    .await;
+    assert!(c.remove_member(&ana).is_err(), "never the owner");
+    c.remove_member(&kei).unwrap();
+    // Written right after: b must not get it.
+    c.send(&chat(&c), "just us now").unwrap();
+
+    until("b is out", || b.status().group.is_none()).await;
+    assert_eq!(b.status().removed_from.as_deref(), Some("friends"));
+    until("a knows", || a.members().len() == 2).await;
+    for node in [&a, &c] {
+        until("the message stays", || {
+            texts(node) == ["kei was here", "just us now"]
+        })
+        .await;
+        let page = node.messages(&chat(node), None, 10).unwrap();
+        assert_eq!(page.messages[0].author.name, "kei");
+        until("nobody talks to b", || !node.connected().contains(&kei)).await;
+    }
+    b.shutdown().await;
+    assert!(!disk_contains(db.path(), "kei was here"));
+    assert!(!disk_contains(db.path(), "just us now"));
+}
+
+#[tokio::test]
+async fn someone_removed_while_offline_finds_out_and_can_come_back() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let a = open(da.path()).await;
+    a.create_group("friends", "ana").unwrap();
+    let first = a.create_invite(24).await.unwrap();
+    let b = open(db.path()).await;
+    b.join(&first, "kei").unwrap();
+    until("b is in", || {
+        !b.channels().is_empty() && b.members().iter().any(|m| m.me)
+    })
+    .await;
+    b.send(&chat(&b), "before").unwrap();
+    until("a has it", || texts(&a) == ["before"]).await;
+    let kei = b.id().to_string();
+
+    b.shutdown().await;
+    until("b is offline", || a.connected().is_empty()).await;
+    a.remove_member(&kei).unwrap();
+    assert_eq!(a.members().len(), 1);
+    a.send(&chat(&a), "while you were out").unwrap();
+
+    let b = open(db.path()).await;
+    until("b finds out", || b.status().removed_from.is_some()).await;
+    assert!(b.status().group.is_none());
+
+    // The invite they came with is no way back, and they're told so.
+    b.join(&first, "kei").unwrap();
+    until("b is refused", || b.status().removed_from.is_some()).await;
+    assert_eq!(a.members().len(), 1);
+
+    // A new one is, and the history is there again, theirs too.
+    let fresh = a.create_invite(24).await.unwrap();
+    b.join(&fresh, "kei again").unwrap();
+    until("b is back", || {
+        !b.channels().is_empty() && texts(&b) == ["before", "while you were out"]
+    })
+    .await;
+    assert!(b.status().removed_from.is_none());
+    until("a sees b", || {
+        a.members().iter().any(|m| m.name == "kei again")
+    })
+    .await;
+    b.send(&chat(&b), "I'm back").unwrap();
+    until("a gets it", || {
+        texts(&a) == ["before", "while you were out", "I'm back"]
+    })
+    .await;
+
+    // And it holds after a restart.
+    b.shutdown().await;
+    let b = open(db.path()).await;
+    until("connected", || !b.connected().is_empty()).await;
+    a.send(&chat(&a), "good").unwrap();
+    until("b still gets messages", || {
+        texts(&b).last().is_some_and(|t| t == "good")
+    })
+    .await;
+}

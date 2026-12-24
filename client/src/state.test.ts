@@ -50,6 +50,20 @@ describe("merge", () => {
     expect(list).toHaveLength(MAX_MESSAGES_PER_CHANNEL);
     expect(list[0].id).toBe("m5");
   });
+
+  it("keeps everything you scrolled up to", () => {
+    const page = (from: number, count: number) => ({
+      messages: Array.from({ length: count }, (_, i) => msg(`m${String(from + i).padStart(5, "0")}`, from + i)),
+      has_more: true,
+      first_unread: null,
+    });
+    let state = reducer(initialState(), { type: "history", channelId: "c", page: page(2000, 900), mode: "latest" });
+    state = reducer(state, { type: "history", channelId: "c", page: page(1000, 1000), mode: "older" });
+    expect(state.messages.c).toHaveLength(1900);
+    state = reducer(state, { type: "event", event: { type: "message", message: { ...msg("new", 5000), channel: "c" } } });
+    expect(state.messages.c).toHaveLength(1900);
+    expect(state.messages.c.at(-1)?.id).toBe("new");
+  });
 });
 
 describe("reducer", () => {

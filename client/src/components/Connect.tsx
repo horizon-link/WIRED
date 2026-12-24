@@ -83,6 +83,9 @@ export function Connect({ bridge, status, onChange }: Props) {
             {status.deleted_group && !notice && (
               <p className="setup-note">The group {status.deleted_group} was deleted by its owner.</p>
             )}
+            {status.removed_from && !notice && (
+              <p className="setup-note">You were removed from {status.removed_from}.</p>
+            )}
 
             <form onSubmit={submit} className="connect-form">
               {mode !== "restore" && (

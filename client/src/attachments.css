@@ -143,6 +143,31 @@
   max-width: min(720px, 100%);
 }
 
+.code-block.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.code-box {
+  position: relative;
+  max-width: min(720px, 100%);
+}
+
+.code-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  background: var(--panel);
+  opacity: 0;
+}
+
+.code-box:hover .code-copy,
+.code-copy:focus-visible {
+  opacity: 1;
+}
+
 .inline-code {
   padding: 1px 5px;
   border: 1px solid var(--line);

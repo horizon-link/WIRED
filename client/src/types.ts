@@ -12,6 +12,8 @@ export interface Status {
   joining: boolean;
   /** Name of a group its owner just deleted. */
   deleted_group: string | null;
+  /** The name of a group you were just removed from. */
+  removed_from: string | null;
 }
 
 export interface Channel {
@@ -102,6 +104,13 @@ export interface LinkPreview {
   image: string | null;
   /** A video page, like YouTube: the picture gets a play mark. */
   video: boolean;
+}
+
+/** What a search came up with, newest first. */
+export interface Found {
+  messages: Message[];
+  /** There were more than fit. */
+  more: boolean;
 }
 
 export interface MessagePage {

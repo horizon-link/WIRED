@@ -4,12 +4,19 @@
 //! except for groups, keeps a stub with its author and number. The stub tells peers
 //! "this slot is gone on purpose", so they don't keep asking for it.
 
-use std::{collections::BTreeMap, path::Path, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::Mutex,
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Event, SignedEvent};
+use crate::{
+    event::{Body, Event, Payload, SignedEvent},
+    files::FileRef,
+};
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -251,10 +258,12 @@ impl Store {
 
     /// The latest edit the author made to one of their messages.
     pub fn latest_edit(&self, author: &str, id: &str) -> Result<Option<StoredEvent>, StoreError> {
+        // The + makes SQLite look up the message instead of walking through
+        // everything the author ever wrote.
         Ok(self
             .load(
                 "SELECT rid, payload, sig, received_at FROM events
-                 WHERE target = ?1 AND kind = 'edit' AND author = ?2 ORDER BY seq DESC LIMIT 1",
+                 WHERE target = ?1 AND kind = 'edit' AND author = ?2 ORDER BY +seq DESC LIMIT 1",
                 params![id, author],
             )?
             .pop())
@@ -279,13 +288,18 @@ impl Store {
     }
 
     /// Erases every event and setting, except the keys starting with `keep`.
-    pub fn wipe(&self, keep: &str) -> Result<(), StoreError> {
+    pub fn wipe(&self, keep: &[&str]) -> Result<(), StoreError> {
         let db = self.db.lock().unwrap();
         db.execute("DELETE FROM events", [])?;
-        db.execute(
-            "DELETE FROM kv WHERE NOT (k >= ?1 AND k < ?2)",
-            params![keep, format!("{keep}\u{10FFFF}")],
-        )?;
+        let keys: Vec<String> = db
+            .prepare("SELECT k FROM kv")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        for key in keys {
+            if !keep.iter().any(|prefix| key.starts_with(prefix)) {
+                db.execute("DELETE FROM kv WHERE k = ?1", [key])?;
+            }
+        }
         db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
         Ok(())
     }
@@ -399,6 +413,51 @@ impl Store {
             .pop())
     }
 
+    /// Ids of the messages in one channel, or everywhere, that `wanted` says
+    /// yes to, newest first. It gets the text as it is now and the attached
+    /// file names. Signatures aren't checked again here, to stay fast.
+    pub fn search(
+        &self,
+        channel: Option<&str>,
+        wanted: impl Fn(&str, &[FileRef]) -> bool,
+    ) -> Result<Vec<String>, StoreError> {
+        let db = self.db.lock().unwrap();
+        let body = |payload: String| {
+            serde_json::from_str::<Payload>(&payload)
+                .ok()
+                .map(|p| p.body)
+        };
+        let mut edits: HashMap<(String, String), String> = HashMap::new();
+        let mut stmt = db.prepare(
+            "SELECT author, target, payload FROM events
+             WHERE kind = 'edit' AND (?1 IS NULL OR channel = ?1) ORDER BY seq",
+        )?;
+        let mut rows = stmt.query([channel])?;
+        while let Some(r) = rows.next()? {
+            if let Some(Body::Edit { text, .. }) = body(r.get(2)?) {
+                edits.insert((r.get(0)?, r.get(1)?), text);
+            }
+        }
+        let mut found = Vec::new();
+        let mut stmt = db.prepare(
+            "SELECT id, author, payload FROM events
+             WHERE kind = 'message' AND (?1 IS NULL OR channel = ?1) ORDER BY ts DESC, id DESC",
+        )?;
+        let mut rows = stmt.query([channel])?;
+        while let Some(r) = rows.next()? {
+            let id: String = r.get(0)?;
+            let Some(Body::Message { text, files, .. }) = body(r.get(2)?) else {
+                continue;
+            };
+            let key = (r.get(1)?, id);
+            let now = edits.get(&key).unwrap_or(&text);
+            if wanted(now, &files) {
+                found.push(key.1);
+            }
+        }
+        Ok(found)
+    }
+
     /// Messages that came with files, in one channel or everywhere, from one
     /// author or everyone.
     pub fn messages_with_files(
@@ -437,19 +496,24 @@ impl Store {
         Ok(page)
     }
 
-    /// Messages in `channel` that arrived after `after_rid`, not written by `me`.
+    /// Messages in `channel` that arrived after `after_rid`, not written by
+    /// `me`, oldest first: their id, author and time.
     pub fn unread(
         &self,
         channel: &str,
         after_rid: i64,
         me: &str,
-    ) -> Result<Vec<StoredEvent>, StoreError> {
-        self.load(
-            "SELECT rid, payload, sig, received_at FROM events
+    ) -> Result<Vec<(String, String, i64)>, StoreError> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare_cached(
+            "SELECT id, author, ts FROM events
              WHERE kind = 'message' AND channel = ?1 AND rid > ?2 AND author != ?3
              ORDER BY ts, id",
-            params![channel, after_rid, me],
-        )
+        )?;
+        let rows = stmt.query_map(params![channel, after_rid, me], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn last_rid(&self, channel: &str) -> Result<i64, StoreError> {
@@ -657,7 +721,7 @@ mod erase_tests {
         store.insert(&message(&key, 1, "c"), 0).unwrap();
         store.set("group", "g").unwrap();
         store.set("tombstone:g", "x").unwrap();
-        store.wipe("tombstone:").unwrap();
+        store.wipe(&["tombstone:"]).unwrap();
         assert!(store.version_vector().unwrap().is_empty());
         assert_eq!(store.get("group").unwrap(), None);
         assert_eq!(store.get("tombstone:g").unwrap().as_deref(), Some("x"));

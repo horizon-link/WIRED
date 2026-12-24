@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "../bridge";
 import { useBridge } from "../lib/context";
-import { fileKind, languageFor } from "../lib/files";
+import { copyText } from "../lib/clipboard";
+import { fileKind, languageFor, mayBeText, wrapsLines } from "../lib/files";
 import { formatSize } from "../lib/format";
 import { highlight } from "../lib/highlight";
 import type { FileView } from "../types";
@@ -64,7 +65,7 @@ export function Attachment({ file }: { file: FileView }) {
       </div>
     );
   }
-  if (ready && kind === "code") {
+  if (ready && mayBeText(file)) {
     return (
       <div className="attachment">
         <CodeFile file={file} />
@@ -97,7 +98,13 @@ function CodeFile({ file }: { file: FileView }) {
   return (
     <div className="att-code">
       <FileCard file={file} compact />
-      <CodeBlock code={shown} lang={languageFor(file.name)} />
+      <CodeBlock
+        code={shown}
+        lang={languageFor(file.name)}
+        wrap={wrapsLines(file.name)}
+        // Always the whole file, also when only the start shows.
+        whole={text.length < file.size ? () => bridge.fileText(file.hash) : text}
+      />
       {more && (
         <button type="button" className="link-button att-more" onClick={() => setOpen((o) => !o)}>
           {open ? "Show less" : text.length < file.size ? "Show more (open the file for all of it)" : "Show all"}
@@ -107,13 +114,45 @@ function CodeFile({ file }: { file: FileView }) {
   );
 }
 
-export function CodeBlock({ code, lang }: { code: string; lang: string }) {
+export function CodeBlock({
+  code,
+  lang,
+  wrap = false,
+  whole = code,
+}: {
+  code: string;
+  lang: string;
+  wrap?: boolean;
+  /** What Copy copies, if it's more than what shows. */
+  whole?: string | (() => Promise<string | null>);
+}) {
   const html = useMemo(() => highlight(code, lang), [code, lang]);
+  const [label, setLabel] = useState("Copy");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  async function copy() {
+    let said = "Copied";
+    try {
+      await copyText(whole);
+    } catch (err) {
+      said = typeof err === "string" ? err : "Couldn't copy";
+    }
+    setLabel(said);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setLabel("Copy"), 2000);
+  }
+
   return (
-    <pre className="code-block">
-      {/* highlight.js escapes the code and only adds its own spans */}
-      <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
-    </pre>
+    <div className="code-box">
+      <pre className={`code-block${wrap ? " wrap" : ""}`}>
+        {/* highlight.js escapes the code and only adds its own spans */}
+        <code className="hljs" dangerouslySetInnerHTML={{ __html: html }} />
+      </pre>
+      <button type="button" className="ghost code-copy" onClick={copy}>
+        <span aria-live="polite">{label}</span>
+      </button>
+    </div>
   );
 }
 

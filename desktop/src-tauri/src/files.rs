@@ -202,6 +202,15 @@ pub async fn file_head(state: State<'_, AppState>, hash: String) -> Res<Option<S
         .map_err(|e| e.to_string())
 }
 
+/// All of a text file, for copying it.
+#[tauri::command]
+pub async fn file_text(state: State<'_, AppState>, hash: String) -> Res<Option<String>> {
+    node(&state)
+        .await
+        .file_text(&hash)
+        .map_err(|e| e.to_string())
+}
+
 /// Opens a file with the computer's usual app. Programs and scripts are refused.
 #[tauri::command]
 pub async fn open_file(

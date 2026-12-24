@@ -19,12 +19,16 @@ with the others. This page says plainly what that protects and what it doesn't.
   history doesn't let anyone join. Every device checks joins with the same
   rules, so nobody has to be trusted to decide.
 - **Roles are checked by everyone.** Only the group's owner can make admins
-  or delete the group, and only the owner and admins can change channels.
+  or delete the group, and only the owner and admins can change channels or
+  remove people.
   Every device applies these rules to the signed history, so a member can't
   grant themselves more.
 - **Deleting erases.** When a channel or the group is deleted, each member's
   app overwrites those messages in its database as soon as it hears about it,
   including members who were offline at the time.
+- **Removing someone cuts them off.** Members' apps stop talking to them,
+  their old invites stop working, and their own app erases the group. It
+  can't take back what they already copied elsewhere.
 - **Only members connect.** A device accepts a connection only from a member,
   or from someone holding a valid, unused invite.
 - **Encrypted in transit.** Connections use QUIC with TLS 1.3, authenticated by

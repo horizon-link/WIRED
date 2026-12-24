@@ -385,12 +385,20 @@ pub(crate) async fn receive(
 
 /// The first `max` bytes of a file, as text if it is text.
 pub fn head_text(path: &Path, max: usize) -> anyhow::Result<Option<String>> {
-    let mut buf = Vec::with_capacity(max);
+    let mut buf = Vec::new();
     fs::File::open(path)?
         .take(max as u64)
         .read_to_end(&mut buf)?;
+    // Some Windows programs save text as UTF-16, or mark UTF-8 at the start.
+    if let Some(bytes) = buf.strip_prefix(&[0xff, 0xfe]) {
+        return Ok(utf16(bytes, u16::from_le_bytes));
+    }
+    if let Some(bytes) = buf.strip_prefix(&[0xfe, 0xff]) {
+        return Ok(utf16(bytes, u16::from_be_bytes));
+    }
+    let buf = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
     // Cut a multi-byte character split at the end, then check it's text.
-    let text = match std::str::from_utf8(&buf) {
+    let text = match std::str::from_utf8(buf) {
         Ok(t) => t.to_string(),
         Err(e) if e.error_len().is_none() => {
             String::from_utf8_lossy(&buf[..e.valid_up_to()]).into()
@@ -401,6 +409,20 @@ pub fn head_text(path: &Path, max: usize) -> anyhow::Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(text))
+}
+
+fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
+    let mut units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| unit([pair[0], pair[1]]))
+        .collect();
+    // The first half of a character cut in two at the end.
+    if units.last().is_some_and(|u| (0xd800..0xdc00).contains(u)) {
+        units.pop();
+    }
+    String::from_utf16(&units)
+        .ok()
+        .filter(|text| !text.contains('\0'))
 }
 
 /// Copies a finished file somewhere the person chose.
@@ -471,6 +493,13 @@ mod tests {
         );
         // cut inside the two-byte ü
         assert_eq!(head_text(&text, 17).unwrap().unwrap(), "fn main() {}\n// ");
+        // Notepad's UTF-16, and UTF-8 with a mark at the start
+        let wide = dir.path().join("wide.txt");
+        let units = "\u{feff}olá\r\n".encode_utf16();
+        fs::write(&wide, units.flat_map(u16::to_le_bytes).collect::<Vec<_>>()).unwrap();
+        assert_eq!(head_text(&wide, 100).unwrap().unwrap(), "olá\r\n");
+        fs::write(&wide, "\u{feff}olá").unwrap();
+        assert_eq!(head_text(&wide, 100).unwrap().unwrap(), "olá");
         let bin = dir.path().join("b.bin");
         fs::write(&bin, [0u8, 159, 146, 150]).unwrap();
         assert!(head_text(&bin, 100).unwrap().is_none());
