@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_APPEARANCE,
   applyAppearance,
+  asksFor,
   avatarHue,
   customPalette,
   hexToHsv,
@@ -19,6 +20,17 @@ describe("appearance", () => {
     expect(a.style).toBe("columns");
     expect(a.custom).toBe(DEFAULT_APPEARANCE.custom);
     expect(a.text).toBe("large");
+  });
+
+  it("asks about links, except for sites you trust", () => {
+    const look = parseAppearance(JSON.stringify({ trustedSites: ["https://example.org", 5, "nope"] }));
+    expect(look.trustedSites).toEqual(["https://example.org"]);
+    expect(asksFor("https://example.org/a?b=c", look)).toBe(false);
+    // Neither look-alikes nor the unencrypted site count as the same one.
+    expect(asksFor("https://example.org.evil.net/", look)).toBe(true);
+    expect(asksFor("https://example.org@evil.net/", look)).toBe(true);
+    expect(asksFor("http://example.org/", look)).toBe(true);
+    expect(asksFor("https://evil.net/", { ...look, askLinks: false })).toBe(false);
   });
 
   it("converts colors both ways", () => {

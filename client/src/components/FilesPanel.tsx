@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { errorText, type Bridge } from "../bridge";
-import { applyAppearance } from "../lib/appearance";
+import { changeAppearance } from "../lib/appearance";
 import { useAppearance } from "../lib/context";
 import { formatSize } from "../lib/format";
 import type { AutoDownload, FileSettings, Storage } from "../types";
@@ -156,31 +156,64 @@ export function FilesPanel({ bridge }: { bridge: Bridge }) {
         </p>
       </section>
 
+      <section className="settings-section" aria-labelledby="files-send">
+        <h3 id="files-send">Sending</h3>
+        <AskFilesToggle bridge={bridge} />
+      </section>
+
       <section className="settings-section" aria-labelledby="files-links">
         <h3 id="files-links">Links</h3>
-        <LinkPreviewsToggle bridge={bridge} />
+        <LinkSettings bridge={bridge} />
       </section>
     </>
   );
 }
 
-function LinkPreviewsToggle({ bridge }: { bridge: Bridge }) {
+function LinkSettings({ bridge }: { bridge: Bridge }) {
   const look = useAppearance();
   return (
-    <label className="check">
-      <input
-        type="checkbox"
-        checked={look.linkPreviews}
-        onChange={(e) => {
-          const next = { ...look, linkPreviews: e.target.checked };
-          applyAppearance(next);
-          bridge.saveAppearance(JSON.stringify(next)).catch(() => undefined);
-        }}
-      />
-      <span>
+    <>
+      <Toggle on={look.askLinks} onChange={(askLinks) => changeAppearance(bridge, { askLinks })}>
+        Ask before opening links
+      </Toggle>
+      {look.askLinks && look.trustedSites.length > 0 && (
+        <ul className="trusted" aria-label="Sites that open without asking">
+          {look.trustedSites.map((site) => (
+            <li key={site}>
+              <span className="link-url">{site}</span>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => changeAppearance(bridge, { trustedSites: look.trustedSites.filter((s) => s !== site) })}
+              >
+                Ask again
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Toggle on={look.linkPreviews} onChange={(linkPreviews) => changeAppearance(bridge, { linkPreviews })}>
         Show link previews
         <span className="field-hint block">Fetches the title and picture of links. The site sees your IP address.</span>
-      </span>
+      </Toggle>
+    </>
+  );
+}
+
+function AskFilesToggle({ bridge }: { bridge: Bridge }) {
+  const look = useAppearance();
+  return (
+    <Toggle on={look.askFiles} onChange={(askFiles) => changeAppearance(bridge, { askFiles })}>
+      Ask before sending files
+    </Toggle>
+  );
+}
+
+function Toggle({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
+  return (
+    <label className="check">
+      <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
+      <span>{children}</span>
     </label>
   );
 }

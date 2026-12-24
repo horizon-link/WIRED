@@ -21,9 +21,10 @@ export function Pins({
     if (!open) return;
     setNote(null);
     const away = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+      const at = e.target as Element;
+      if (!ref.current?.contains(at) && !at.closest("dialog")) setOpen(false);
     };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector("dialog[open]") && setOpen(false);
     document.addEventListener("pointerdown", away);
     document.addEventListener("keydown", key);
     return () => {

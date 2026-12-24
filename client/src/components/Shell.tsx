@@ -6,7 +6,7 @@ import { initialState, reducer } from "../state";
 import { expireTyping, startTyping, stopTyping, typingText, type Typing } from "../lib/typing";
 import { MAX_REPLIES, type Channel, type Member, type Message, type MessagePage, type Status } from "../types";
 import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
-import { avatarHue, currentAppearance } from "../lib/appearance";
+import { avatarHue, changeAppearance, currentAppearance } from "../lib/appearance";
 import { gatherer, noticeFor, wantsNotice } from "../lib/notify";
 import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, ProfileDialog } from "./AdminDialogs";
 import { BridgeContext, MembersContext, PersonContext, useAppearance } from "../lib/context";
@@ -19,6 +19,7 @@ import { Missed } from "./Missed";
 import { Pins } from "./Pins";
 import { RemoveMemberDialog } from "./RemoveMemberDialog";
 import { Search } from "./Search";
+import { MAX_FILES, SendFilesDialog, type Outgoing } from "./SendFilesDialog";
 import { SettingsDialog } from "./SettingsDialog";
 import { HeadphonesIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
 import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
@@ -60,6 +61,7 @@ export function Shell({ bridge, status }: Props) {
   const [pins, setPins] = useState<Message[]>([]);
   const [editingMessage, setEditingMessage] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Message | null>(null);
+  const [outgoing, setOutgoing] = useState<Outgoing | null>(null);
   const [removing, setRemoving] = useState<Member | null>(null);
   const openPerson = useCallback((id: string, anchor: HTMLElement) => {
     setPerson((open) => (open?.id === id && open.anchor === anchor ? null : { id, anchor }));
@@ -254,7 +256,15 @@ export function Shell({ bridge, status }: Props) {
       for (let i = 0; i < 100 && here() && !live.current.loaded[channel]; i++) await drawn();
       await drawn();
     }
-    if (jumpTo(message.id)) return true;
+    // A long list takes a while to draw.
+    const jumpWhenDrawn = async () => {
+      for (let i = 0; i < 100 && here(); i++) {
+        if (jumpTo(message.id)) return true;
+        await drawn();
+      }
+      return false;
+    };
+    if (live.current.messages[channel]?.some((m) => m.id === message.id)) return jumpWhenDrawn();
 
     // Collect the pages first, so the list is drawn once.
     let oldest = (live.current.messages[channel] ?? []).find((m) => !m.system);
@@ -268,8 +278,7 @@ export function Shell({ bridge, status }: Props) {
       if (page.messages.some((m) => m.id === message.id)) {
         const all = { messages: older, has_more: more, first_unread: null };
         dispatch({ type: "history", channelId: channel, page: all, mode: "older" });
-        await drawn();
-        return jumpTo(message.id);
+        return jumpWhenDrawn();
       }
     }
     return false;
@@ -333,14 +342,7 @@ export function Shell({ bridge, status }: Props) {
       else {
         setDropping(false);
         if (!channel || event.paths.length === 0) return;
-        const [replies, sent] = takeReplies(channel);
-        bridge
-          .sendFiles(channel, "", event.paths.slice(0, 10), replies)
-          .then((message) => {
-            sent();
-            dispatch({ type: "event", event: { type: "message", message } });
-          })
-          .catch((err) => dispatch({ type: "system", channelId: channel, text: errorText(err) }));
+        offer.current(channel, event.paths);
       }
     });
     return () => {
@@ -391,47 +393,75 @@ export function Shell({ bridge, status }: Props) {
       say(errorText(err));
       return [] as string[];
     });
-    if (paths.length === 0) return;
-    try {
-      const [replies, sent] = takeReplies(activeId);
-      const message = await bridge.sendFiles(activeId, "", paths, replies);
-      sent();
-      dispatch({ type: "event", event: { type: "message", message } });
-    } catch (err) {
-      say(errorText(err));
-    }
+    await offerFiles(activeId, paths);
   }
 
   async function pasteClipboard(): Promise<boolean> {
     if (!activeId) return false;
     try {
-      const message = await bridge.pasteClipboard(activeId);
-      if (!message) return false;
-      dispatch({ type: "event", event: { type: "message", message } });
-      return true;
+      const paths = await bridge.clipboardFiles();
+      if (paths.length > 0) {
+        await offerFiles(activeId, paths);
+        return true;
+      }
+      const picture = await bridge.clipboardPicture();
+      if (!picture) return false;
+      await offerFiles(activeId, [new File([picture.slice()], `pasted-${Date.now()}.png`, { type: "image/png" })]);
     } catch (err) {
       say(errorText(err));
-      return true;
     }
+    return true;
   }
 
-  async function sendInMemory(files: File[]) {
+  function sendInMemory(files: File[]) {
     if (!activeId) return;
-    for (const file of files) {
-      if (file.size > MAX_IN_MEMORY) {
-        say(`${file.name} is big. Use the + button to send it, so it doesn't have to fit in memory.`);
-        continue;
-      }
+    const fits = files.filter((file) => {
+      if (file.size <= MAX_IN_MEMORY) return true;
+      say(`${file.name} is big. Use the + button to send it, so it doesn't have to fit in memory.`);
+      return false;
+    });
+    offerFiles(activeId, fits);
+  }
+
+  /** Every way of sending files ends up here: asks first, unless that's turned off. */
+  async function offerFiles(channel: string, files: string[] | File[]) {
+    if (files.length === 0) return;
+    if (!currentAppearance().askFiles) return sendAll(channel, files.slice(0, MAX_FILES));
+    try {
+      const about = await Promise.all(
+        files.slice(0, MAX_FILES).map(async (file) => {
+          if (typeof file !== "string") return { source: file, name: file.name, size: file.size };
+          return { source: file, ...(await bridge.describeFile(file)) };
+        }),
+      );
+      // One question at a time: files that come while it's open are left out.
+      setOutgoing((open) => open ?? { channel, files: about, dropped: files.length - about.length });
+    } catch (err) {
+      dispatch({ type: "system", channelId: channel, text: errorText(err) });
+    }
+  }
+  const offer = useRef(offerFiles);
+  offer.current = offerFiles;
+
+  async function sendAll(channel: string, files: (string | File)[]) {
+    const paths = files.filter((f) => typeof f === "string");
+    const inMemory = files.filter((f) => typeof f !== "string");
+    const deliver = async (go: (replies: string[]) => Promise<Message>) => {
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const name = file.name || `pasted-${Date.now()}.${file.type.split("/")[1] ?? "bin"}`;
-        const [replies, sent] = takeReplies(activeId);
-        const message = await bridge.sendBytes(activeId, "", name, bytes, replies);
+        const [replies, sent] = takeReplies(channel);
+        const message = await go(replies);
         sent();
         dispatch({ type: "event", event: { type: "message", message } });
       } catch (err) {
-        say(errorText(err));
+        dispatch({ type: "system", channelId: channel, text: errorText(err) });
       }
+    };
+    if (paths.length > 0) await deliver((replies) => bridge.sendFiles(channel, "", paths, replies));
+    for (const file of inMemory) {
+      const name = file.name || `pasted-${Date.now()}.${file.type.split("/")[1] ?? "bin"}`;
+      await deliver(async (replies) =>
+        bridge.sendBytes(channel, "", name, new Uint8Array(await file.arrayBuffer()), replies),
+      );
     }
   }
 
@@ -851,6 +881,18 @@ export function Shell({ bridge, status }: Props) {
           </aside>
 
           {removing && <RemoveMemberDialog bridge={bridge} member={removing} onClose={() => setRemoving(null)} />}
+          {outgoing && (
+            <SendFilesDialog
+              channelName={state.channels.find((c) => c.id === outgoing.channel)?.name ?? ""}
+              outgoing={outgoing}
+              onSend={(files, askAgain) => {
+                setOutgoing(null);
+                if (!askAgain) changeAppearance(bridge, { askFiles: false });
+                sendAll(outgoing.channel, files);
+              }}
+              onClose={() => setOutgoing(null)}
+            />
+          )}
           {deleting && <DeleteMessageDialog bridge={bridge} message={deleting} onClose={() => setDeleting(null)} />}
           {dialog === "channel" && (
             <NewChannelDialog

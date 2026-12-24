@@ -37,6 +37,12 @@ export interface Appearance {
   /** Fetch titles and pictures for links (the site sees your IP). */
   linkPreviews: boolean;
   notify: NotifyMode;
+  /** Ask before opening a link in the browser. */
+  askLinks: boolean;
+  /** Sites (like https://example.org) whose links open without asking. */
+  trustedSites: string[];
+  /** Ask before sending files. */
+  askFiles: boolean;
 }
 
 export const DEFAULT_APPEARANCE: Appearance = {
@@ -51,6 +57,9 @@ export const DEFAULT_APPEARANCE: Appearance = {
   fade: 70,
   linkPreviews: false,
   notify: "all",
+  askLinks: true,
+  trustedSites: [],
+  askFiles: true,
 };
 
 function oneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -83,6 +92,11 @@ export function parseAppearance(json: string | null): Appearance {
     fade: typeof raw.fade === "number" && raw.fade >= 0 && raw.fade <= 100 ? Math.round(raw.fade) : d.fade,
     linkPreviews: raw.linkPreviews === true,
     notify: oneOf(raw.notify, ["all", "mentions", "none"], d.notify),
+    askLinks: raw.askLinks !== false,
+    trustedSites: Array.isArray(raw.trustedSites)
+      ? raw.trustedSites.filter((s): s is string => typeof s === "string" && /^https?:\/\//.test(s))
+      : [],
+    askFiles: raw.askFiles !== false,
   };
 }
 
@@ -221,4 +235,19 @@ export function avatarHue(id: string): number {
 export function initials(name: string): string {
   const letters = name.trim().match(/\p{L}|\p{N}/gu) ?? [];
   return (letters[0] ?? "?").toUpperCase();
+}
+
+/** Changes some settings, now and for next time. */
+export function changeAppearance(
+  bridge: { saveAppearance(json: string): Promise<void> },
+  change: Partial<Appearance>,
+): void {
+  const next = { ...currentAppearance(), ...change };
+  applyAppearance(next);
+  bridge.saveAppearance(JSON.stringify(next)).catch(() => undefined);
+}
+
+/** Whether opening `url` needs a yes first. */
+export function asksFor(url: string, look: Appearance): boolean {
+  return look.askLinks && !look.trustedSites.includes(new URL(url).origin);
 }

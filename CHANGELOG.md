@@ -5,6 +5,15 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- WIRED asks before opening a link, and shows where it really goes. You can stop it for that site from there, or for every link in Settings, Files.
+- WIRED asks before sending files, with their names and sizes, however you add them. You can turn it off from there, or in Settings, Files.
+
+### Fixed
+
+- Going to a message from the search or the pins works the first time, also when it's old.
+
 ## [0.14.0] - 2026-12-24
 
 ### Added

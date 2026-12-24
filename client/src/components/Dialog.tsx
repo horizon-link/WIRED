@@ -25,6 +25,8 @@ export function Dialog({
   useEffect(() => {
     const el = ref.current;
     if (el && !el.open) el.showModal();
+    // Opening focuses the first button or box, unless the dialog marks another one.
+    el?.querySelector<HTMLElement>("[data-focus]")?.focus();
     return () => el?.close();
   }, []);
 

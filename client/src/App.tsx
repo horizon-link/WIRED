@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { getBridge, type Bridge } from "./bridge";
-import { ZOOM, applyAppearance, parseAppearance, setBackgroundImage } from "./lib/appearance";
+import {
+  ZOOM,
+  applyAppearance,
+  asksFor,
+  changeAppearance,
+  currentAppearance,
+  parseAppearance,
+  setBackgroundImage,
+} from "./lib/appearance";
 import { Connect } from "./components/Connect";
+import { LinkDialog } from "./components/LinkDialog";
 import { Login } from "./components/Login";
 import { Shell } from "./components/Shell";
 import type { Status } from "./types";
@@ -11,6 +20,8 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   // Past the login screen. Creating or joining a group goes straight in.
   const [inside, setInside] = useState(false);
+  /** A link waiting for a yes. */
+  const [asking, setAsking] = useState<string | null>(null);
 
   useEffect(() => {
     getBridge().then(async (b) => {
@@ -31,15 +42,26 @@ export default function App() {
   // link in the app behaves the same.
   useEffect(() => {
     if (!bridge) return;
+    function visit(url: string) {
+      if (asksFor(url, currentAppearance())) setAsking(url);
+      else bridge?.openUrl(url).catch(() => undefined);
+    }
     function onClick(event: MouseEvent) {
       const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!link || event.defaultPrevented || event.button !== 0) return;
+      if (!link || event.defaultPrevented || event.button > 1) return;
       if (!/^https?:\/\//i.test(link.href) || link.origin === location.origin) return;
       event.preventDefault();
-      bridge?.openUrl(link.href).catch(() => undefined);
+      visit(link.href);
     }
     document.addEventListener("click", onClick);
-    return () => document.removeEventListener("click", onClick);
+    document.addEventListener("auxclick", onClick); // the middle button
+    // Links opened some other way, like from the right-click menu.
+    const stop = bridge.onLink(visit);
+    return () => {
+      document.removeEventListener("click", onClick);
+      document.removeEventListener("auxclick", onClick);
+      stop.then((f) => f());
+    };
   }, [bridge]);
 
   const refresh = useCallback(() => {
@@ -69,7 +91,30 @@ export default function App() {
   }
   if (!bridge || !status) return <main className="boot" aria-busy="true" />;
 
-  if (!status.group) return <Connect bridge={bridge} status={status} onChange={refresh} />;
-  if (!inside) return <Login bridge={bridge} status={status} onLogin={() => setInside(true)} />;
-  return <Shell key={status.group.id} bridge={bridge} status={status} />;
+  return (
+    <>
+      {!status.group ? (
+        <Connect bridge={bridge} status={status} onChange={refresh} />
+      ) : !inside ? (
+        <Login bridge={bridge} status={status} onLogin={() => setInside(true)} />
+      ) : (
+        <Shell key={status.group.id} bridge={bridge} status={status} />
+      )}
+      {asking && (
+        <LinkDialog
+          key={asking}
+          url={asking}
+          onOpen={(trustSite) => {
+            setAsking(null);
+            if (trustSite) {
+              const sites = new Set([...currentAppearance().trustedSites, new URL(asking).origin]);
+              changeAppearance(bridge, { trustedSites: [...sites] });
+            }
+            bridge.openUrl(asking).catch(() => undefined);
+          }}
+          onClose={() => setAsking(null)}
+        />
+      )}
+    </>
+  );
 }

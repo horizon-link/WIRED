@@ -453,9 +453,11 @@ fn is_app_page(url: &Url) -> bool {
     url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost") || dev
 }
 
+/// Hands a web page the window was about to go to over to the UI, which asks
+/// first and opens it in the browser.
 fn open_external(app: &AppHandle, url: &Url) {
     if matches!(url.scheme(), "http" | "https") {
-        let _ = app.opener().open_url(url.as_str(), None::<&str>);
+        let _ = app.emit("wired-link", url.as_str());
     }
 }
 
@@ -528,7 +530,9 @@ pub fn run() {
             files::pick_files,
             files::send_files,
             files::send_bytes,
-            files::paste_clipboard,
+            files::clipboard_files,
+            files::clipboard_picture,
+            files::describe_file,
             files::download,
             files::file_path,
             files::file_head,

@@ -540,3 +540,74 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* asking before links open and files go out */
+.link-ask {
+  margin: 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.link-url {
+  color: var(--signal);
+  overflow-wrap: anywhere;
+}
+
+.send-list,
+.trusted {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.send-list {
+  max-height: 40vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.send-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+
+.send-list li + li {
+  border-top: 1px solid var(--line);
+}
+
+.send-list .file-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.send-list img {
+  max-width: 120px;
+  max-height: 80px;
+}
+
+.send-name {
+  overflow-wrap: anywhere;
+}
+
+.trusted {
+  margin: 8px 0 12px 24px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.trusted li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.trusted .ghost {
+  padding: 2px 8px;
+  font-size: 12px;
+}

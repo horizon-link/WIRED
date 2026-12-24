@@ -73,11 +73,27 @@ export const Body = memo(function Body({
   );
 });
 
+const HOLD_MS = 3000;
+/** The message that was just jumped to, until you scroll yourself. */
+let held: { row: HTMLElement; until: number } | null = null;
+
+/** Puts the held message back in the middle. False if there's none in `list`. */
+function keepHeld(list: HTMLElement): boolean {
+  if (!held || Date.now() > held.until || !list.contains(held.row)) return false;
+  held.row.scrollIntoView({ block: "center" });
+  return true;
+}
+
 /** Scrolls to a message already in the list and flashes it. False if it isn't there. */
 export function jumpTo(id: string): boolean {
   const row = document.querySelector<HTMLElement>(`.stream [data-message="${CSS.escape(id)}"]`);
-  if (!row) return false;
-  row.scrollIntoView({ block: "center", behavior: "smooth" });
+  const list = row?.closest<HTMLElement>(".stream");
+  if (!row || !list) return false;
+  // Pictures and link previews on the way load late and move everything, so
+  // the list keeps this message in place for a moment.
+  held = { row, until: Date.now() + HOLD_MS };
+  const far = Math.abs(row.getBoundingClientRect().top - list.getBoundingClientRect().top) > list.clientHeight * 2;
+  row.scrollIntoView({ block: "center", behavior: far ? "auto" : "smooth" });
   row.classList.remove("flash");
   void row.offsetWidth; // restart the animation
   row.classList.add("flash");
@@ -281,10 +297,18 @@ export function MessageList(props: Props) {
     const el = ref.current;
     if (!inner || !el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (stick.current) el.scrollTop = el.scrollHeight;
+      if (!keepHeld(el) && stick.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(inner);
-    return () => observer.disconnect();
+    const letGo = () => {
+      held = null;
+    };
+    const signs = ["wheel", "pointerdown", "keydown", "touchmove"] as const;
+    for (const sign of signs) el.addEventListener(sign, letGo, { passive: true });
+    return () => {
+      observer.disconnect();
+      for (const sign of signs) el.removeEventListener(sign, letGo);
+    };
   }, []);
 
   useLayoutEffect(() => {
@@ -306,7 +330,7 @@ export function MessageList(props: Props) {
       jumped = true;
     } else if (prev.channelId === channelId && prev.firstId !== null && firstId !== prev.firstId && !stick.current) {
       el.scrollTop += el.scrollHeight - prev.height; // older messages were added above
-    } else if (stick.current) {
+    } else if (!keepHeld(el) && stick.current) {
       el.scrollTop = el.scrollHeight;
     }
     last.current = { channelId, firstId, height: el.scrollHeight, jumped };
@@ -324,6 +348,7 @@ export function MessageList(props: Props) {
 
   function toBottom() {
     const el = ref.current;
+    held = null;
     if (!el) return;
     const far = el.scrollHeight - el.scrollTop > el.clientHeight * 4;
     const still = far || matchMedia("(prefers-reduced-motion: reduce)").matches;

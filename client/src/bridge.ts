@@ -79,8 +79,12 @@ export interface Bridge {
   sendFiles(channel: string, text: string, paths: string[], replies?: string[]): Promise<Message>;
   /** A pasted or dropped file, sent from memory. */
   sendBytes(channel: string, text: string, name: string, bytes: Uint8Array, replies?: string[]): Promise<Message>;
-  /** Sends copied files or a copied picture. Null if the clipboard has neither. */
-  pasteClipboard(channel: string): Promise<Message | null>;
+  /** Paths of files copied in a file manager. Empty if there are none. */
+  clipboardFiles(): Promise<string[]>;
+  /** A copied picture, as a PNG. */
+  clipboardPicture(): Promise<Uint8Array | null>;
+  /** The name and size of a file on this computer. */
+  describeFile(path: string): Promise<{ name: string; size: number }>;
   download(hash: string): Promise<void>;
   /** A URL the window can show (pictures, videos), once the file is here. */
   fileUrl(hash: string): Promise<string | null>;
@@ -104,6 +108,8 @@ export interface Bridge {
   pickBackground(): Promise<string | null>;
   /** Opens a web link in the normal browser. */
   openUrl(url: string): Promise<void>;
+  /** Fires when the window is about to go to a web page: it opens in the browser instead. */
+  onLink(handler: (url: string) => void): Promise<() => void>;
   /**
    * Files dragged onto the window from the computer, with their paths. Null when
    * the window can't tell (in a plain browser), so the page handles drops itself.
@@ -190,7 +196,12 @@ async function tauriBridge(): Promise<Bridge> {
           "x-replies": encodeURIComponent((replies ?? []).join(",")),
         },
       }),
-    pasteClipboard: (channel) => invoke("paste_clipboard", { channel }),
+    clipboardFiles: () => invoke("clipboard_files"),
+    clipboardPicture: async () => {
+      const bytes = new Uint8Array(await invoke<ArrayBuffer>("clipboard_picture"));
+      return bytes.length > 0 ? bytes : null;
+    },
+    describeFile: (path) => invoke("describe_file", { path }),
     download: (hash) => invoke("download", { hash }),
     fileUrl: async (hash) => asUrl(await invoke<string | null>("file_path", { hash })),
     mediaUrl: (hash, mime) => invoke("media_url", { hash, mime }),
@@ -207,6 +218,7 @@ async function tauriBridge(): Promise<Bridge> {
     backgroundUrl: async () => asUrl(await invoke<string | null>("background_path")),
     pickBackground: async () => asUrl(await invoke<string | null>("pick_background")),
     openUrl: (url) => invoke("open_url", { url }),
+    onLink: (handler) => listen<string>("wired-link", (e) => handler(e.payload)),
     onFileDrop: async (handler) => {
       const { getCurrentWebview } = await import("@tauri-apps/api/webview");
       return getCurrentWebview().onDragDropEvent((e) => {

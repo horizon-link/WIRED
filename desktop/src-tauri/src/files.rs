@@ -6,7 +6,10 @@
 
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, Manager, State, ipc::Request};
+use tauri::{
+    AppHandle, Manager, State,
+    ipc::{Request, Response},
+};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use wired_core::MessageView;
@@ -117,29 +120,58 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// What Ctrl+V can bring in when the page itself can't see it: files copied
-/// in a file manager, or a picture (a screenshot, or one copied from a browser).
-enum Clip {
-    Files(Vec<PathBuf>),
-    Picture(Vec<u8>),
-    Nothing,
+/// Files copied in a file manager, which the page itself can't see.
+#[tauri::command]
+pub async fn clipboard_files() -> Res<Vec<String>> {
+    tokio::task::spawn_blocking(|| {
+        let files = arboard::Clipboard::new().and_then(|mut c| c.get().file_list());
+        files
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.is_file())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
-fn read_clipboard() -> Clip {
-    let Ok(mut clipboard) = arboard::Clipboard::new() else {
-        return Clip::Nothing;
-    };
-    if let Ok(files) = clipboard.get().file_list() {
-        let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
-        if !files.is_empty() {
-            return Clip::Files(files);
-        }
-    }
-    match clipboard.get_image() {
-        Ok(image) => encode_png(image.width as u32, image.height as u32, &image.bytes)
-            .map(Clip::Picture)
-            .unwrap_or(Clip::Nothing),
-        Err(_) => Clip::Nothing,
+/// A copied picture (a screenshot, or one from a browser) as a PNG. Empty if
+/// there's none.
+#[tauri::command]
+pub async fn clipboard_picture() -> Res<Response> {
+    tokio::task::spawn_blocking(|| {
+        let image = arboard::Clipboard::new().and_then(|mut c| c.get_image());
+        let png = image
+            .ok()
+            .and_then(|i| encode_png(i.width as u32, i.height as u32, &i.bytes));
+        Response::new(png.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+pub struct AboutFile {
+    name: String,
+    size: u64,
+}
+
+/// A file's name and size, to show before it's sent.
+#[tauri::command]
+pub async fn describe_file(path: PathBuf) -> Res<AboutFile> {
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    match tokio::fs::metadata(&path).await {
+        Ok(about) if about.is_file() => Ok(AboutFile {
+            name,
+            size: about.len(),
+        }),
+        Ok(_) => Err(format!("{name} is a folder. Only files can be sent.")),
+        Err(e) => Err(format!("Can't read {name}: {e}")),
     }
 }
 
@@ -150,31 +182,6 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header().ok()?.write_image_data(rgba).ok()?;
     Some(out)
-}
-
-/// Sends what's on the clipboard, if it's files or a picture. `None` if it's
-/// neither (then the page pastes the text as usual).
-#[tauri::command]
-pub async fn paste_clipboard(
-    state: State<'_, AppState>,
-    channel: String,
-) -> Res<Option<MessageView>> {
-    let clip = tokio::task::spawn_blocking(read_clipboard)
-        .await
-        .map_err(|e| e.to_string())?;
-    let node = node(&state).await;
-    let sent = match clip {
-        Clip::Files(paths) => {
-            node.send_files(&channel, "", paths.into_iter().take(10).collect(), &[])
-                .await
-        }
-        Clip::Picture(png) => {
-            let name = format!("pasted-{}.png", wired_core::now_ms());
-            node.send_bytes(&channel, "", &name, &png, &[])
-        }
-        Clip::Nothing => return Ok(None),
-    };
-    sent.map(Some).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

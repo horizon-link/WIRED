@@ -463,7 +463,9 @@ export function demoBridge(preset: string | null): Bridge {
       emit({ type: "message", message: m });
       return m;
     },
-    pasteClipboard: async () => null,
+    clipboardFiles: async () => [],
+    clipboardPicture: async () => null,
+    describeFile: async (path) => ({ name: path.split("/").pop() ?? path, size: 0 }),
     download: async (hash) => {
       const file = files.get(hash);
       if (!file) return;
@@ -481,6 +483,7 @@ export function demoBridge(preset: string | null): Bridge {
     openUrl: async (url) => {
       window.open(url, "_blank", "noopener");
     },
+    onLink: async () => () => undefined,
     onFileDrop: null,
     mediaUrl: async (hash) => files.get(hash)?.url ?? null,
     fileHead: async (hash) => files.get(hash)?.text ?? null,
