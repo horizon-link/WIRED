@@ -16,6 +16,7 @@ import type {
   VoiceState,
 } from "./types";
 import { sharedId } from "./types";
+import { demoScreen } from "./lib/demoscreen";
 
 /** A made-up picture, drawn here so the demo needs no image files. */
 function demoPicture(): string {
@@ -124,6 +125,8 @@ export function demoBridge(preset: string | null): Bridge {
     }, 100);
   }
   let sharing: string | null = null;
+  let ownScreen: { sound: boolean } | null = null;
+  let stopDemoScreen: (() => void) | null = null;
   function setMe(channel: string | null) {
     if (!channel) sharing = null;
     const others = voice.members.filter((m) => !m.me);
@@ -131,7 +134,7 @@ export function demoBridge(preset: string | null): Bridge {
       ...voice,
       channel,
       members: channel
-        ? [{ id: me.id, name: me.name, channel, muted: voice.muted, deafened: voice.deafened, me: true, sharing }, ...others]
+        ? [{ id: me.id, name: me.name, channel, muted: voice.muted, deafened: voice.deafened, me: true, sharing, screen: ownScreen }, ...others]
         : others,
     };
   }
@@ -247,7 +250,7 @@ export function demoBridge(preset: string | null): Bridge {
       }, 2000);
     }
     voice.members = [
-      { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false, sharing: "Music player" },
+      { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false, sharing: "Music player", screen: { sound: true } },
       { id: "rei", name: "rei", channel: "voice", muted: true, deafened: false, me: false },
     ];
     messages.push(msg("chat", me, "going offline for a bit, back tonight", 600), msg("chat", kei, "ok, see you", 598));
@@ -550,6 +553,35 @@ export function demoBridge(preset: string | null): Bridge {
       { id: "browser", name: "Firefox" },
       { id: "player", name: "Music player" },
     ],
+    screenOptions: async () => ({
+      system_asks: false,
+      screens: [{ id: "1", name: "Display 1 (1920×1080)" }],
+      windows: [{ id: "2", name: "Notes" }],
+    }),
+    screenStart: async (_picked, _quality, sound) => {
+      ownScreen = { sound: sound !== "none" };
+      setMe(voice.channel);
+      emit({ type: "voice" });
+      return true;
+    },
+    screenStop: async () => {
+      ownScreen = null;
+      setMe(voice.channel);
+      emit({ type: "voice" });
+      return voice;
+    },
+    screenStatus: async () => ({ viewers: 2, by: "GPU", width: 1920, height: 1080, fps: 60 }),
+    onScreenEnded: async () => () => undefined,
+    screenShown: async () => undefined,
+    screenWatch: async (_member, _decoded, frames) => {
+      stopDemoScreen?.();
+      stopDemoScreen = demoScreen(frames);
+    },
+    screenUnwatch: async () => {
+      stopDemoScreen?.();
+      stopDemoScreen = null;
+    },
+    windowFullscreen: async () => undefined,
     voiceShare: async (app) => {
       sharing = app?.name ?? null;
       setMe(voice.channel);

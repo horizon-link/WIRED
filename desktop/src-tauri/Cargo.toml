@@ -25,7 +25,13 @@ cpal = { version = "0.18", features = ["pulseaudio"] }
 deep-filter-rt = "0.2"
 flate2 = "1.1.11"
 getrandom = "0.3"
+# Sharing the screen: capturing it, and compressing it on the graphics card or,
+# with openh264, on the processor. Its versions move fast, so it's pinned.
+moq-net = "=0.22.6"
+moq-video = { version = "=0.22.11", features = ["capture", "openh264", "pipewire"] }
 ndarray = "0.17"
+# Decoding a shared screen when the window can't (moq-video uses it too).
+openh264 = "0.9.10"
 nnnoiseless = { version = "0.5", default-features = false }
 opus = "0.4"
 png = "0.17"

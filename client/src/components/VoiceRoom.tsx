@@ -1,9 +1,10 @@
-import { Fragment, useState, type CSSProperties } from "react";
+import { Fragment, useEffect, useState, type CSSProperties } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { avatarHue } from "../lib/appearance";
-import { SHARED_VOLUME, sharedId, type Channel, type VoiceLevels, type VoiceMember, type VoiceState } from "../types";
+import { SHARED_VOLUME, sharedId, type Channel, type ScreenStatus, type VoiceLevels, type VoiceMember, type VoiceState } from "../types";
 import { ShareSoundDialog } from "./ShareSoundDialog";
-import { HeadphonesIcon, LeaveIcon, MicIcon, MusicIcon, SpeakerIcon } from "./VoiceIcons";
+import { HeadphonesIcon, LeaveIcon, MicIcon, MusicIcon, ScreenIcon, SpeakerIcon } from "./VoiceIcons";
+import { ShareScreenDialog } from "./ShareScreenDialog";
 import { Wires } from "./Wires";
 import { useOpenPerson } from "../lib/context";
 import { MutedForMe } from "./PersonCard";
@@ -20,17 +21,27 @@ interface Props {
   mutedPeople: string[];
   onVolume: (member: string, volume: number) => void;
   onMute: (member: string, muted: boolean) => void;
+  /** Whose screen you're watching. */
+  watching: string | null;
+  onWatch: (member: string) => void;
+  /** The space for that screen. */
+  onStage: (stage: HTMLElement | null) => void;
   onError: (text: string) => void;
 }
 
 /** The call screen: who's in the voice channel, who's talking, and the controls. */
-export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, mutedPeople, onVolume, onMute, onError }: Props) {
+export function VoiceRoom(props: Props) {
+  const { bridge, channel, voice, levels, channels, volumes, mutedPeople, watching } = props;
+  const { onVolume, onMute, onWatch, onStage, onError } = props;
   const here = voice.members.filter((m) => m.channel === channel.id);
   const joined = voice.channel === channel.id;
   const elsewhere = voice.channel && !joined ? channels.find((c) => c.id === voice.channel) : null;
   const [busy, setBusy] = useState(false);
-  const [picking, setPicking] = useState(false);
-  const sharing = here.find((m) => m.me)?.sharing;
+  const [picking, setPicking] = useState<"sound" | "screen" | null>(null);
+  const mine = here.find((m) => m.me);
+  const sharing = mine?.sharing;
+  const screens = joined ? here.filter((m) => !m.me && m.screen && m.id !== watching) : [];
+  const stopScreen = () => bridge.screenStop().catch((e) => onError(errorText(e)));
   const stopSharing = () => bridge.voiceShare(null).catch((e) => onError(errorText(e)));
 
   async function join() {
@@ -66,7 +77,20 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, m
         </div>
       )}
 
-      <ul className="voice-tiles">
+      {joined && mine?.screen && <OwnScreen bridge={bridge} onStop={stopScreen} />}
+      {screens.map((m) => (
+        <div key={m.id} className="screen-bar">
+          <ScreenIcon size={15} />
+          <span>{m.name} is sharing their screen</span>
+          <button type="button" className="primary" onClick={() => onWatch(m.id)}>
+            Watch
+          </button>
+        </div>
+      ))}
+
+      {watching && joined && <div className="screen-stage" ref={onStage} />}
+
+      <ul className={`voice-tiles${watching && joined ? " strip" : ""}`}>
         {here.map((m) => (
           <Fragment key={m.id}>
             <Tile
@@ -102,10 +126,19 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, m
               type="button"
               className={`voice-button share${sharing ? " on" : ""}`}
               aria-pressed={!!sharing}
-              onClick={() => (sharing ? stopSharing() : setPicking(true))}
+              onClick={() => (sharing ? stopSharing() : setPicking("sound"))}
             >
               <MusicIcon size={18} />
-              <span>{sharing ? "Stop sharing" : "Share sound"}</span>
+              <span>{sharing ? "Stop sound" : "Share sound"}</span>
+            </button>
+            <button
+              type="button"
+              className={`voice-button share${mine?.screen ? " on" : ""}`}
+              aria-pressed={!!mine?.screen}
+              onClick={() => (mine?.screen ? stopScreen() : setPicking("screen"))}
+            >
+              <ScreenIcon size={18} />
+              <span>{mine?.screen ? "Stop screen" : "Share screen"}</span>
             </button>
           </div>
         ) : (
@@ -114,8 +147,44 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, m
           </button>
         )}
       </footer>
-      {picking && joined && <ShareSoundDialog bridge={bridge} onClose={() => setPicking(false)} />}
+      {picking === "sound" && joined && <ShareSoundDialog bridge={bridge} onClose={() => setPicking(null)} />}
+      {picking === "screen" && joined && <ShareScreenDialog bridge={bridge} onClose={() => setPicking(null)} />}
     </section>
+  );
+}
+
+/** Says that your screen is shared, and how it goes. */
+function OwnScreen({ bridge, onStop }: { bridge: Bridge; onStop: () => void }) {
+  const [status, setStatus] = useState<ScreenStatus | null>(null);
+  useEffect(() => {
+    let open = true;
+    const look = () =>
+      bridge
+        .screenStatus()
+        .then((s) => open && setStatus(s))
+        .catch(() => undefined);
+    look();
+    const timer = setInterval(look, 1000);
+    return () => {
+      open = false;
+      clearInterval(timer);
+    };
+  }, [bridge]);
+  const viewers = status?.viewers ?? 0;
+  return (
+    <div className="screen-bar own">
+      <ScreenIcon size={15} />
+      <span>
+        You're sharing your screen
+        <span className="screen-facts">
+          {viewers === 0 ? "Nobody is watching yet" : `${viewers} watching`}
+          {viewers > 0 && status?.by && `, ${status.width}×${status.height}, ${status.fps} FPS, ${status.by}`}
+        </span>
+      </span>
+      <button type="button" className="ghost" onClick={onStop}>
+        Stop
+      </button>
+    </div>
   );
 }
 

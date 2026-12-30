@@ -432,6 +432,9 @@ const MOST: usize = 8;
 /// Music isn't a conversation: 120 ms, so a bad network doesn't cut it.
 const SHARED_DEPTH: usize = 6;
 const SHARED_MOST: usize = 14;
+/// A screen's sound has to stay with its picture: 80 ms.
+const SCREEN_DEPTH: usize = 4;
+const SCREEN_MOST: usize = 10;
 /// After this many missing packets in a row, they stopped talking.
 const GIVE_UP: u32 = 10;
 
@@ -443,6 +446,11 @@ impl Jitter {
     /// For the sound of a shared app.
     pub fn shared() -> anyhow::Result<Self> {
         Self::with(opus::Channels::Stereo, SHARED_DEPTH, SHARED_MOST)
+    }
+
+    /// For the sound of a shared screen.
+    pub fn screen() -> anyhow::Result<Self> {
+        Self::with(opus::Channels::Stereo, SCREEN_DEPTH, SCREEN_MOST)
     }
 
     fn with(channels: opus::Channels, depth: usize, most: usize) -> anyhow::Result<Self> {

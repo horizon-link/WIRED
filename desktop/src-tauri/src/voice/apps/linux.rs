@@ -1,7 +1,16 @@
 //! Linux: PulseAudio's own way to record a single stream, which PipeWire also
 //! understands.
 
-use std::{ffi::CString, io::BufReader, os::unix::net::UnixStream, sync::Mutex, time::Duration};
+use std::{
+    ffi::CString,
+    io::BufReader,
+    os::unix::net::UnixStream,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use futures_util::FutureExt;
 use pulseaudio::{
@@ -13,7 +22,7 @@ use pulseaudio::{
     },
 };
 
-use super::{App, Samples, Stream};
+use super::{App, Samples, Source, Stream};
 
 /// How long the sound server gets to answer.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -116,28 +125,33 @@ fn app(info: &SinkInputInfo) -> Option<App> {
     })
 }
 
-/// Whether a process is WIRED or was started by it (its window plays sound in
-/// a process of its own).
-fn is_ours(pid: u32) -> bool {
+/// The process behind a stream. The library WIRED plays calls with doesn't say,
+/// except in its name: "cpal-pulseaudio-1234".
+fn process(info: &SinkInputInfo) -> Option<u32> {
+    let said = text(info, Prop::ApplicationProcessId).and_then(|p| p.parse().ok());
+    said.or_else(|| {
+        let name = text(info, Prop::ApplicationName)?;
+        name.strip_prefix("cpal-pulseaudio-")?.parse().ok()
+    })
+}
+
+/// Whether a process is WIRED (this one or another that's open) or was started
+/// by it: its window plays sound in a process of its own. Sharing that would
+/// send everyone in the call their own voice back.
+fn is_ours(mut pid: u32) -> bool {
     let me = std::process::id();
-    let mut pid = pid;
     for _ in 0..12 {
-        if pid == me {
-            return true;
-        }
-        let Some(parent) = std::fs::read_to_string(format!("/proc/{pid}/status"))
-            .ok()
-            .and_then(|s| {
-                let line = s.lines().find_map(|l| l.strip_prefix("PPid:"))?;
-                line.trim().parse().ok()
-            })
-        else {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
             return false;
         };
-        if parent <= 1 {
-            return false;
+        let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name));
+        if pid == me || field("Name:").is_some_and(|n| n.trim() == "wired-desktop") {
+            return true;
         }
-        pid = parent;
+        match field("PPid:").and_then(|p| p.trim().parse().ok()) {
+            Some(parent) if parent > 1 => pid = parent,
+            _ => return false,
+        }
     }
     false
 }
@@ -153,17 +167,24 @@ impl System {
 
     fn playing(&self) -> anyhow::Result<Vec<SinkInputInfo>> {
         let mut lister = self.lister.lock().unwrap_or_else(|e| e.into_inner());
-        lister.ask(Command::GetSinkInputInfoList)
+        lister.ask(Command::GetSinkInputInfoList).or_else(|_| {
+            // An answer that came too late would be taken for the next one.
+            *lister = Lister::connect()?;
+            lister.ask(Command::GetSinkInputInfoList)
+        })
     }
+}
 
-    pub fn streams(&self) -> anyhow::Result<Vec<Stream>> {
+impl Source for System {
+    type Recording = Recording;
+
+    fn streams(&self) -> anyhow::Result<Vec<Stream>> {
         let inputs = self.playing()?;
         Ok(inputs
             .iter()
             .filter(|i| {
-                let pid = text(i, Prop::ApplicationProcessId).and_then(|p| p.parse().ok());
                 // PipeWire lists streams that aren't connected to an output yet.
-                i.sink_index != u32::MAX && !pid.is_some_and(is_ours)
+                i.sink_index != u32::MAX && !process(i).is_some_and(is_ours)
             })
             .filter_map(|i| {
                 Some(Stream {
@@ -171,11 +192,10 @@ impl System {
                     app: app(i)?,
                 })
             })
-            .filter(|s| s.app.id != "wired-desktop" && s.app.name != "WIRED")
             .collect())
     }
 
-    pub fn record(&self, key: u32, into: Samples) -> anyhow::Result<Recording> {
+    fn record(&self, key: u32, into: Samples, give_up: &AtomicBool) -> anyhow::Result<Recording> {
         let playing = self.playing()?;
         let info = playing
             .iter()
@@ -217,7 +237,17 @@ impl System {
                 }
                 rest.drain(..whole);
             });
-        Ok(Recording(wait(stream.boxed())?))
+        // The answer can take until the app plays again, so there's no limit.
+        let mut stream = stream.boxed();
+        tauri::async_runtime::block_on(async {
+            loop {
+                match tokio::time::timeout(Duration::from_millis(100), &mut stream).await {
+                    Ok(started) => return Ok(Recording(started?)),
+                    Err(_) if give_up.load(Ordering::Relaxed) => anyhow::bail!("It's gone."),
+                    Err(_) => {}
+                }
+            }
+        })
     }
 }
 
@@ -254,6 +284,12 @@ mod tests {
 
     #[test]
     fn our_own_sound_is_left_out() {
+        // How the sound of a call shows up.
+        let mut call = SinkInputInfo::default();
+        let name = format!("cpal-pulseaudio-{}", std::process::id());
+        call.props
+            .set(Prop::ApplicationName, CString::new(name).unwrap());
+        assert_eq!(process(&call), Some(std::process::id()));
         assert!(is_ours(std::process::id()));
         let mut child = std::process::Command::new("sleep")
             .arg("5")

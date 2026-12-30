@@ -52,13 +52,14 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* faint scanlines over everything; pointer-events off so it never blocks input */
+/* faint scanlines over the app, but under a shared screen (.screen-view);
+   pointer-events off so it never blocks input */
 body::after {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
-  z-index: 100;
+  z-index: 2;
   background: repeating-linear-gradient(to bottom, var(--scanline) 0 1px, transparent 1px 3px);
 }
 
@@ -569,6 +570,7 @@ label {
 /* --- room ------------------------------------------------------------------- */
 
 .room {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;

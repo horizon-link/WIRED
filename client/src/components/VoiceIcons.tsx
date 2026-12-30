@@ -69,6 +69,36 @@ export function MusicIcon({ off, ...props }: IconProps & { off?: boolean }) {
   );
 }
 
+export function ScreenIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="1.75" y="2.75" width="12.5" height="8.5" rx="1" />
+      <path d="M5.5 13.75h5" />
+      <path d="M8 11.25v2.5" />
+    </Svg>
+  );
+}
+
+export function FullscreenIcon({ off, ...props }: IconProps & { off?: boolean }) {
+  return (
+    <Svg {...props}>
+      {off ? (
+        <path d="M6 2v4H2M10 2v4h4M6 14v-4H2M10 14v-4h4" />
+      ) : (
+        <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" />
+      )}
+    </Svg>
+  );
+}
+
+export function CloseIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" />
+    </Svg>
+  );
+}
+
 export function LeaveIcon(props: IconProps) {
   return (
     <Svg {...props}>

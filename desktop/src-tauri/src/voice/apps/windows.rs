@@ -50,7 +50,7 @@ use windows::{
     core::{Interface, PWSTR, Ref, implement},
 };
 
-use super::{App, Samples, Stream};
+use super::{App, Samples, Source, Stream};
 
 /// Sound samples as 32-bit floats.
 const FORMAT_FLOAT: u16 = 3;
@@ -128,11 +128,14 @@ fn parents() -> HashMap<u32, u32> {
     parents
 }
 
-/// Whether a process is WIRED or was started by it (WebView2 plays its sound).
+/// Whether a process is WIRED (this one or another that's open) or was started
+/// by it: WebView2 plays its sound. Sharing that would send everyone in the call
+/// their own voice back.
 fn is_ours(mut pid: u32, parents: &HashMap<u32, u32>) -> bool {
     let me = std::process::id();
     for _ in 0..12 {
-        if pid == me {
+        let wired = || program(pid).is_some_and(|p| name(&p) == "Wired-desktop");
+        if pid == me || wired() {
             return true;
         }
         match parents.get(&pid) {
@@ -159,8 +162,12 @@ impl System {
         use_com();
         Ok(Self)
     }
+}
 
-    pub fn streams(&self) -> anyhow::Result<Vec<Stream>> {
+impl Source for System {
+    type Recording = Recording;
+
+    fn streams(&self) -> anyhow::Result<Vec<Stream>> {
         use_com();
         let mut pids = Vec::new();
         // SAFETY: COM is set up on this thread, and every object is owned.
@@ -230,7 +237,7 @@ impl System {
             .collect())
     }
 
-    pub fn record(&self, key: u32, into: Samples) -> anyhow::Result<Recording> {
+    fn record(&self, key: u32, into: Samples, _give_up: &AtomicBool) -> anyhow::Result<Recording> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, started) = mpsc::channel();
         let thread = {

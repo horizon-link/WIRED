@@ -5,7 +5,9 @@ import { HELP_LINES, MARKDOWN_GUIDE, parseCommand } from "../lib/commands";
 import { initialState, reducer } from "../state";
 import { expireTyping, startTyping, stopTyping, typingText, type Typing } from "../lib/typing";
 import { MAX_REPLIES, type Channel, type Member, type Message, type MessagePage, type Status } from "../types";
-import type { UpdateInfo, VoiceLevels, VoiceState } from "../types";
+import { screenId, type UpdateInfo, type VoiceLevels, type VoiceState } from "../types";
+import { ScreenView } from "./ScreenView";
+import { Dialog } from "./Dialog";
 import { avatarHue, changeAppearance, currentAppearance } from "../lib/appearance";
 import { gatherer, noticeFor, wantsNotice } from "../lib/notify";
 import { BackupDialog, EditChannelDialog, InviteDialog, NewChannelDialog, ProfileDialog } from "./AdminDialogs";
@@ -21,7 +23,7 @@ import { RemoveMemberDialog } from "./RemoveMemberDialog";
 import { Search } from "./Search";
 import { MAX_FILES, SendFilesDialog, type Outgoing } from "./SendFilesDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { HeadphonesIcon, MicIcon, MusicIcon, SpeakerIcon } from "./VoiceIcons";
+import { HeadphonesIcon, MicIcon, MusicIcon, ScreenIcon, SpeakerIcon } from "./VoiceIcons";
 import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
 import { Face } from "./Avatar";
 
@@ -50,6 +52,9 @@ export function Shell({ bridge, status }: Props) {
   // Your own choices about other people: volume and mute, saved on this computer.
   const [volumes, setVolumes] = useState<Record<string, number>>({});
   const [mutedPeople, setMutedPeople] = useState<string[]>([]);
+  /** Whose shared screen is open, and the space for it on the call screen. */
+  const [watching, setWatching] = useState<string | null>(null);
+  const [stage, setStage] = useState<HTMLElement | null>(null);
   const [person, setPerson] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   // Who's typing where, and when we last said we are.
   const [typing, setTyping] = useState<Typing>({});
@@ -204,6 +209,15 @@ export function Shell({ bridge, status }: Props) {
     setMutedPeople((list) => (muted ? [...list.filter((m) => m !== id), id] : list.filter((m) => m !== id)));
     bridge.voiceMutePerson(id, muted).catch(() => undefined);
   }
+
+  // Your own share ended by itself: say so if something went wrong.
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const stop = bridge.onScreenEnded(setNotice);
+    return () => {
+      stop.then((f) => f());
+    };
+  }, [bridge]);
 
   useEffect(() => {
     const stop = bridge.onVoiceLevels(setLevels);
@@ -586,6 +600,7 @@ export function Shell({ bridge, status }: Props) {
   const personMember = person ? (state.members.find((m) => m.id === person.id) ?? null) : null;
   const voiceChannels = state.channels.filter((c) => c.voice);
   const view = state.view;
+  const screenOf = watching ? voice.members.find((m) => m.id === watching && m.screen && m.channel === voice.channel) : null;
   const voiceView = view?.kind === "voice" ? (state.channels.find((c) => c.id === view.id) ?? null) : null;
   const inVoice = voice.channel ? (state.channels.find((c) => c.id === voice.channel) ?? null) : null;
 
@@ -681,6 +696,11 @@ export function Shell({ bridge, status }: Props) {
                         <MicIcon off size={12} />
                       </span>
                     )
+                  )}
+                  {m.screen && (
+                    <span className="voice-state shares-screen" title="Sharing their screen">
+                      <ScreenIcon size={12} />
+                    </span>
                   )}
                   {m.sharing && (
                     <span className="voice-shares">
@@ -782,6 +802,16 @@ export function Shell({ bridge, status }: Props) {
             </footer>
           </nav>
 
+          {notice && (
+            <Dialog title="Screen sharing stopped" onClose={() => setNotice(null)}>
+              <p>{notice}</p>
+              <div className="dialog-actions">
+                <button type="button" className="primary" data-focus onClick={() => setNotice(null)}>
+                  OK
+                </button>
+              </div>
+            </Dialog>
+          )}
           <main
             className={`room${dropping ? " dropping" : ""}`}
             onDragOver={(e) => {
@@ -802,6 +832,22 @@ export function Shell({ bridge, status }: Props) {
           >
             {!voiceView && <RoomBackground />}
             {dropping && <div className="drop-hint">Drop to send</div>}
+            {screenOf && inVoice && (
+              <ScreenView
+                key={screenOf.id}
+                bridge={bridge}
+                member={screenOf.id}
+                name={screenOf.name}
+                sound={!!screenOf.screen?.sound}
+                stage={voiceView?.id === inVoice.id ? stage : null}
+                volume={volumes[screenId(screenOf.id)] ?? 1}
+                muted={mutedPeople.includes(screenId(screenOf.id))}
+                onVolume={(v) => setVolume(screenId(screenOf.id), v)}
+                onMute={(m) => setMuted(screenId(screenOf.id), m)}
+                onOpen={() => dispatch({ type: "open-voice", channelId: inVoice.id })}
+                onClose={() => setWatching(null)}
+              />
+            )}
             {state.view?.kind === "missed" ? (
               <Missed
                 bridge={bridge}
@@ -820,6 +866,9 @@ export function Shell({ bridge, status }: Props) {
                 mutedPeople={mutedPeople}
                 onVolume={setVolume}
                 onMute={setMuted}
+                watching={screenOf ? watching : null}
+                onWatch={setWatching}
+                onStage={setStage}
                 onError={(text) => textChannels[0] && dispatch({ type: "system", channelId: textChannels[0].id, text })}
               />
             ) : active ? (

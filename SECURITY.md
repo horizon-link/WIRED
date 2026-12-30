@@ -35,6 +35,9 @@ with the others. This page says plainly what that protects and what it doesn't.
   while it's on, and it can't take back what someone saved or copied.
 - **Memory stays off the disk.** WIRED turns crash dumps off for itself and
   its window. On Linux with systemd, it also runs without swap.
+- **A shared screen goes only to who watches it.** It's sent straight from one
+  computer to the other, encrypted, and WIRED doesn't record it. Everyone in
+  the call sees that it's shared, and you see how many are watching.
 - **Removing someone cuts them off.** Members' apps stop talking to them,
   their old invites stop working, and their own app erases the group. It
   can't take back what they already copied elsewhere.

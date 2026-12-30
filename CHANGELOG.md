@@ -7,6 +7,7 @@ What changed in each version of WIRED. Versions follow
 
 ### Added
 
+- Share your screen or one window in a call, with its sound. Up to 1440p, at 30 or 60 frames per second. Friends choose to watch, and each has a volume slider in the corner of the screen, full screen, and a small player that stays open in other channels. The graphics card compresses the video. Without one, or if it fails, the processor does. On Windows it needs Windows 10 version 2004 or later.
 - Share an app's sound in a call, like music from TIDAL or Spotify. It joins as its own tile, where everyone can mute it or change its volume just for themselves. On Windows it needs Windows 10 version 2004 or later.
 
 ### Changed

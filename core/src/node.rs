@@ -42,6 +42,7 @@ use crate::{
         self, ALPN_FILES, COPY_LIMIT, Fetched, FileRef, FileSettings, FileStore, Local,
         MAX_FILES_PER_MESSAGE, MAX_IN_MEMORY, Place, Request, Storage,
     },
+    screen::{self, VideoFrame, Viewers, Watch, Watched, Watching},
     sealed::Sealed,
     state::{ChannelInfo, GroupInfo, GroupState, token_hash},
     store::{ErasedSlot, Outgoing, Store, StoredEvent},
@@ -285,6 +286,9 @@ enum Frame {
     Voice(VoicePresence),
     /// "I'm typing in this channel." Only sent directly, never stored.
     Typing { channel: String },
+    /// "I'm watching your screen, and got everything up to this frame." Repeated
+    /// while watching. `None`: not anymore.
+    Watch { seen: Option<u64> },
     /// Anything a newer app sends that this one doesn't know. Ignored.
     #[serde(other)]
     Unknown,
@@ -298,6 +302,10 @@ const CAP_SHARED: &str = "shared1";
 /// its number. In a voice packet that byte is Opus's own header, which is never
 /// 0xFF there: voice is mono, and that bit says stereo.
 const SHARED_MARK: u8 = 0xFF;
+/// The same for the sound of a shared screen (also a stereo header).
+const SCREEN_MARK: u8 = 0xFE;
+/// Understands a screen shared in a call.
+const CAP_SCREEN: &str = "screen1";
 const MAX_APP_NAME: usize = 40;
 /// How often to repeat our voice presence while in a voice channel.
 const VOICE_REFRESH: Duration = Duration::from_secs(3);
@@ -315,6 +323,26 @@ pub struct VoicePresence {
     /// The app whose sound they share. Older apps ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<String>,
+    /// Their screen is shared, so it can be watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<ScreenInfo>,
+}
+
+/// A shared screen, as everyone in the call sees it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenInfo {
+    /// It has sound.
+    pub sound: bool,
+}
+
+/// What a sound packet carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sound {
+    Voice,
+    /// The app they share, in stereo.
+    App,
+    /// The screen they share, in stereo.
+    Screen,
 }
 
 /// Audio from someone in your voice channel: one encoded packet.
@@ -322,8 +350,7 @@ pub struct VoicePresence {
 pub struct VoicePacket {
     pub from: String,
     pub data: bytes::Bytes,
-    /// The sound of an app they share, in stereo, not their voice.
-    pub shared: bool,
+    pub sound: Sound,
 }
 
 /// Someone in a voice channel, for the UI.
@@ -337,6 +364,8 @@ pub struct VoiceMember {
     pub me: bool,
     /// The app whose sound they share.
     pub sharing: Option<String>,
+    /// Their shared screen.
+    pub screen: Option<ScreenInfo>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
@@ -473,6 +502,8 @@ struct Peer {
     voice_capable: bool,
     /// Understands an app's sound shared in a call.
     hears_shared: bool,
+    /// Can show and share screens.
+    sees_screens: bool,
     /// Their voice channel, as they last told us.
     voice: VoicePresence,
 }
@@ -505,6 +536,10 @@ pub struct Inner {
     voice_until: Mutex<Option<std::time::Instant>>,
     /// Where incoming audio goes (the app's audio engine).
     voice_in: Mutex<Option<mpsc::Sender<VoicePacket>>>,
+    /// Who's watching our screen.
+    viewers: Mutex<Viewers>,
+    /// The screen we're watching.
+    watched: Watched,
     /// When we last said we're typing, per channel.
     typing_sent: Mutex<HashMap<String, std::time::Instant>>,
     /// Kept in a file of its own, so it outlives a deleted group.
@@ -604,6 +639,8 @@ impl Node {
             file_settings_path,
             voice_until: Mutex::new(None),
             voice_in: Mutex::new(None),
+            viewers: Default::default(),
+            watched: Default::default(),
             downloading: Mutex::new(HashMap::new()),
             wanted: Mutex::new(HashSet::new()),
             secret_files: Mutex::default(),
@@ -1317,6 +1354,8 @@ impl Node {
     }
 
     pub fn voice_leave(&self) {
+        self.watch_stop();
+        self.0.viewers.lock().unwrap().clear();
         *self.0.voice.lock().unwrap() = VoicePresence::default();
         self.0.announce_voice();
     }
@@ -1372,6 +1411,7 @@ impl Node {
                 deafened: mine.deafened,
                 me: true,
                 sharing: mine.sharing.clone(),
+                screen: mine.screen,
             });
         }
         for (id, peer) in inner.peers.lock().unwrap().iter() {
@@ -1386,6 +1426,8 @@ impl Node {
                     deafened: peer.voice.deafened,
                     me: false,
                     sharing: peer.voice.sharing.clone(),
+                    // Without it they couldn't send us anything.
+                    screen: peer.voice.screen.filter(|_| peer.sees_screens),
                 });
             }
         }
@@ -1422,21 +1464,110 @@ impl Node {
     /// Sends one packet of the shared app's sound: its number, then the audio.
     /// Being muted doesn't stop it: that's about your microphone.
     pub fn send_shared(&self, seq: u16, opus: &[u8]) {
+        self.send_sound(Sound::App, seq, opus);
+    }
+
+    /// The same for the sound of the shared screen, which only goes to the
+    /// people watching it.
+    pub fn send_screen_sound(&self, seq: u16, opus: &[u8]) {
+        self.send_sound(Sound::Screen, seq, opus);
+    }
+
+    fn send_sound(&self, sound: Sound, seq: u16, opus: &[u8]) {
         let inner = &self.0;
         let mine = inner.voice.lock().unwrap().clone();
-        if mine.channel.is_none() || mine.sharing.is_none() || opus.len() + 3 > MAX_AUDIO_PACKET {
+        let screen = sound == Sound::Screen;
+        let sharing = if screen {
+            mine.screen.is_some()
+        } else {
+            mine.sharing.is_some()
+        };
+        if mine.channel.is_none() || !sharing || opus.len() + 3 > MAX_AUDIO_PACKET {
             return;
         }
         let mut data = Vec::with_capacity(3 + opus.len());
         data.extend_from_slice(&seq.to_be_bytes());
-        data.push(SHARED_MARK);
+        data.push(if screen { SCREEN_MARK } else { SHARED_MARK });
         data.extend_from_slice(opus);
         let data = bytes::Bytes::from(data);
-        for peer in inner.peers.lock().unwrap().values() {
-            if peer.hears_shared && peer.voice.channel == mine.channel {
+        let peers = inner.peers.lock().unwrap();
+        let viewers = inner.viewers.lock().unwrap();
+        for (id, peer) in peers.iter() {
+            let wants = if screen {
+                viewers.has(id)
+            } else {
+                peer.hears_shared
+            };
+            if wants && peer.voice.channel == mine.channel {
                 let _ = peer.conn.send_datagram(data.clone());
             }
         }
+    }
+
+    // --- shared screens ---------------------------------------------------------------
+
+    /// Tells the call that your screen can be watched, or that it's over.
+    pub fn screen_share(&self, screen: Option<ScreenInfo>) -> anyhow::Result<()> {
+        {
+            let mut me = self.0.voice.lock().unwrap();
+            if screen.is_some() && me.channel.is_none() {
+                bail!("Join a voice channel first.");
+            }
+            me.screen = screen;
+        }
+        if screen.is_none() {
+            self.0.viewers.lock().unwrap().clear();
+        }
+        self.0.announce_voice();
+        Ok(())
+    }
+
+    /// Who's watching your screen and how well it reaches them.
+    pub fn screen_watching(&self) -> Watching {
+        self.0.viewers.lock().unwrap().state()
+    }
+
+    /// Sends one compressed picture of your screen to everyone watching.
+    pub fn send_screen(&self, key: bool, at: u64, data: bytes::Bytes) {
+        self.0.viewers.lock().unwrap().send(key, at, data);
+    }
+
+    /// Starts watching someone's screen, instead of any other. The frames stop
+    /// coming when they stop sharing or you leave the call.
+    pub fn watch(&self, member: &str) -> anyhow::Result<mpsc::Receiver<VideoFrame>> {
+        let members = self.voice_state().members;
+        let mine = self.voice_state().channel;
+        if !members.iter().any(|m| {
+            m.id == member && !m.me && m.screen.is_some() && Some(&m.channel) == mine.as_ref()
+        }) {
+            bail!("That screen isn't shared anymore.");
+        }
+        self.watch_stop();
+        let (frames, rx) = mpsc::channel(8);
+        *self.0.watched.lock().unwrap() = Some(Watch {
+            who: member.to_string(),
+            frames,
+            seen: Default::default(),
+        });
+        let Some(inner) = self.0.this.upgrade() else {
+            bail!("WIRED is closing.");
+        };
+        tokio::spawn(async move { inner.keep_watching().await });
+        Ok(rx)
+    }
+
+    /// Stops watching.
+    pub fn watch_stop(&self) {
+        let old = self.0.watched.lock().unwrap().take();
+        if let Some(old) = old {
+            self.0.say_watching(&old.who, None);
+        }
+    }
+
+    /// Whose screen you're watching.
+    pub fn watching(&self) -> Option<String> {
+        let watched = self.0.watched.lock().unwrap();
+        watched.as_ref().map(|w| w.who.clone())
     }
 
     /// Starts downloading a file someone sent. Watch for [`NodeEvent::File`].
@@ -1676,6 +1807,90 @@ impl Inner {
         }
     }
 
+    fn is_watching(&self, who: &str) -> bool {
+        let watched = self.watched.lock().unwrap();
+        watched.as_ref().is_some_and(|w| w.who == who)
+    }
+
+    fn say_watching(&self, who: &str, seen: Option<u64>) {
+        if let Some(peer) = self.peers.lock().unwrap().get(who) {
+            let _ = peer.tx.try_send(Frame::Watch { seen });
+        }
+    }
+
+    /// While we watch a screen: keep saying so and how far we got. Ends when we
+    /// stop, or they do.
+    async fn keep_watching(self: Arc<Self>) {
+        let Some((who, seen)) = ({
+            let watched = self.watched.lock().unwrap();
+            watched.as_ref().map(|w| (w.who.clone(), w.seen.clone()))
+        }) else {
+            return;
+        };
+        loop {
+            let ours = {
+                let watched = self.watched.lock().unwrap();
+                watched
+                    .as_ref()
+                    .is_some_and(|w| Arc::ptr_eq(&w.seen, &seen))
+            };
+            if !ours {
+                return;
+            }
+            let shared = {
+                let peers = self.peers.lock().unwrap();
+                peers.get(&who).is_some_and(|p| p.voice.screen.is_some())
+            };
+            if !shared {
+                // Dropping where the frames go tells the app.
+                let mut watched = self.watched.lock().unwrap();
+                if watched
+                    .as_ref()
+                    .is_some_and(|w| Arc::ptr_eq(&w.seen, &seen))
+                {
+                    *watched = None;
+                }
+                return;
+            }
+            self.say_watching(&who, Some(seen.load(Ordering::Relaxed)));
+            tokio::time::sleep(screen::WATCH_EVERY).await;
+        }
+    }
+
+    /// Someone watches our screen. Only people in the same call may.
+    fn peer_watches(&self, peer: &str, conn: &Connection, seen: Option<u64>) {
+        let allowed = {
+            let mine = self.voice.lock().unwrap();
+            mine.screen.is_some()
+                && mine.channel.is_some()
+                && self
+                    .peers
+                    .lock()
+                    .unwrap()
+                    .get(peer)
+                    .is_some_and(|p| p.voice.channel == mine.channel)
+        };
+        let mut viewers = self.viewers.lock().unwrap();
+        let changed = match seen {
+            Some(seen) if allowed => viewers.heard(peer, conn, seen),
+            _ => viewers.remove(peer),
+        };
+        drop(viewers);
+        if changed {
+            self.emit(NodeEvent::Voice);
+        }
+    }
+
+    /// Video from one peer, passed on while we watch their screen.
+    async fn read_screen(self: Arc<Self>, conn: Connection, remote: String) {
+        screen::receive(conn, || {
+            let watched = self.watched.lock().unwrap();
+            let watch = watched.as_ref().filter(|w| w.who == remote)?;
+            Some((watch.frames.clone(), watch.seen.clone()))
+        })
+        .await;
+    }
+
     /// A peer told us where they are in voice.
     fn peer_voice(&self, peer: &str, conn_id: u64, mut presence: VoicePresence) {
         presence.sharing = presence.sharing.as_deref().map(app_name);
@@ -1686,6 +1901,9 @@ impl Inner {
         // UI when something changed.
         let changed = match self.peers.lock().unwrap().get_mut(peer) {
             Some(p) if p.conn_id == conn_id && p.voice != presence => {
+                if p.voice.channel != presence.channel {
+                    self.viewers.lock().unwrap().remove(peer);
+                }
                 p.voice = presence;
                 true
             }
@@ -1751,11 +1969,18 @@ impl Inner {
             if !wanted {
                 continue;
             }
-            let shared = data.get(2) == Some(&SHARED_MARK);
-            let data = if shared {
-                [&data[..2], &data[3..]].concat().into()
-            } else {
+            let sound = match data.get(2) {
+                Some(&SHARED_MARK) => Sound::App,
+                Some(&SCREEN_MARK) => Sound::Screen,
+                _ => Sound::Voice,
+            };
+            if sound == Sound::Screen && !self.is_watching(&remote) {
+                continue;
+            }
+            let data = if sound == Sound::Voice {
                 data
+            } else {
+                [&data[..2], &data[3..]].concat().into()
             };
             let sender = self.voice_in.lock().unwrap().clone();
             if let Some(tx) = sender {
@@ -1763,7 +1988,7 @@ impl Inner {
                 let _ = tx.try_send(VoicePacket {
                     from: remote.clone(),
                     data,
-                    shared,
+                    sound,
                 });
             }
         }
@@ -3064,7 +3289,9 @@ impl Inner {
             token,
             have: self.store.version_vector()?,
             addrs: self.known_addrs(),
-            caps: vec![CAP_VOICE.to_string(), CAP_SHARED.to_string()],
+            caps: [CAP_VOICE, CAP_SHARED, CAP_SCREEN]
+                .map(String::from)
+                .to_vec(),
         };
         let theirs = match first {
             Some(frame) => frame,
@@ -3101,6 +3328,7 @@ impl Inner {
         };
         let voice_capable = caps.iter().any(|c| c == CAP_VOICE);
         let hears_shared = caps.iter().any(|c| c == CAP_SHARED);
+        let sees_screens = caps.iter().any(|c| c == CAP_SCREEN);
 
         // Who may connect: members, someone holding a valid invite, or (while
         // we're joining) the person who invited us.
@@ -3170,6 +3398,7 @@ impl Inner {
                     have,
                     voice_capable,
                     hears_shared,
+                    sees_screens,
                     voice: VoicePresence::default(),
                 },
             );
@@ -3183,6 +3412,10 @@ impl Inner {
             }
             if let Some(this) = self.this.upgrade() {
                 let (conn, remote) = (conn.clone(), remote.clone());
+                if sees_screens {
+                    let (this, conn, remote) = (this.clone(), conn.clone(), remote.clone());
+                    tokio::spawn(async move { this.read_screen(conn, remote).await });
+                }
                 tokio::spawn(async move { this.read_audio(conn, remote).await });
             }
         }
@@ -3212,6 +3445,7 @@ impl Inner {
                 }
                 Ok(Frame::Voice(presence)) => self.peer_voice(&remote, conn_id, presence),
                 Ok(Frame::Typing { channel }) => self.peer_typing(&remote, channel),
+                Ok(Frame::Watch { seen }) => self.peer_watches(&remote, &conn, seen),
                 Ok(Frame::Hello { .. } | Frame::Unknown) => {}
                 Err(e) => break Err(e),
             }
@@ -3228,6 +3462,7 @@ impl Inner {
             }
         };
         if removed {
+            self.viewers.lock().unwrap().remove(&remote);
             self.emit(NodeEvent::Members);
             self.emit(NodeEvent::Voice);
         }

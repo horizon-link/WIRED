@@ -6,6 +6,7 @@
 pub mod event;
 pub mod files;
 pub mod node;
+pub mod screen;
 pub mod sealed;
 pub mod state;
 pub mod store;

@@ -35,6 +35,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - Send files of any size, with previews for pictures, videos, code and text. Big files resume if the connection drops
 - Voice channels: join, talk, leave. Echo cancellation, and noise suppression with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)
 - Share an app's sound in a call, with its own volume and mute for each listener
+- Share your screen or a window with its sound, compressed on the graphics card, or on the processor if there's none
 - Make it yours: six themes including a Windows XP style and your own color, and IRC, column or grouped messages
 
 ![WIRED](docs/chat.png)
@@ -70,7 +71,7 @@ Create a group, then use **Invite someone** and send the invite to a friend. The
 On Arch-based distros (CachyOS, EndeavourOS, Arch):
 
 ```sh
-sudo pacman -S --needed base-devel rustup nodejs npm webkit2gtk-4.1 alsa-lib clang cmake meson ninja
+sudo pacman -S --needed base-devel rustup nodejs npm webkit2gtk-4.1 alsa-lib pipewire clang cmake meson ninja nasm
 rustup default stable
 git clone https://github.com/horizon-link/WIRED.git
 cd WIRED/client && npm install && npm run build && cd ..

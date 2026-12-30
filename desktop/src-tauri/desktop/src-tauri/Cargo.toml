@@ -1,0 +1,94 @@
+[package]
+name = "wired-desktop"
+version = "0.16.0"
+description = "Desktop client for a WIRED server"
+edition = "2024"
+license = "MIT"
+
+[lib]
+name = "wired_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wired-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[dependencies]
+anyhow = "1"
+arboard = { version = "3.7", features = ["wayland-data-control"] }
+base64 = "0.23"
+bytes = "1"
+cpal = { version = "0.18", features = ["pulseaudio"] }
+deep-filter-rt = "0.2"
+flate2 = "1.1.11"
+getrandom = "0.3"
+# Sharing the screen: capturing it, and compressing it on the graphics card or,
+# with openh264, on the processor. Its versions move fast, so it's pinned.
+moq-net = "=0.22.6"
+moq-video = { version = "=0.22.11", features = ["capture", "openh264", "pipewire"] }
+ndarray = "0.17"
+# Decoding a shared screen when the window can't (moq-video uses it too).
+openh264 = "0.9.10"
+nnnoiseless = { version = "0.5", default-features = false }
+opus = "0.4"
+png = "0.17"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+semver = "1.0.28"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10"
+tar = "0.4.47"
+tauri = { version = "2.13.1", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-window-state = "2.5.1"
+tokio = { version = "1.54.2", features = ["sync", "rt", "net", "io-util", "fs"] }
+url = "2"
+wired-core = { path = "../../core" }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
+
+# No crash dumps.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Desktop notifications, and running without swap.
+[target.'cfg(target_os = "linux")'.dependencies]
+futures-util = { version = "0.3", default-features = false }
+# Recording one app (cpal can only record whole devices).
+pulseaudio = "0.3.2"
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+# Recording one app (cpal can only record whole devices).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Variant"] }
+windows-core = "0.62"
+# Desktop notifications.
+tauri-winrt-notification = "0.8"
+# A plain Windows message box when WIRED can't open its window, and no crash
+# dumps.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation", "Win32_System_Diagnostics_Debug"] }
+
+[features]
+default = ["echo"]
+echo = ["dep:webrtc-audio-processing"]
+
+# Echo cancellation, noise suppression and automatic volume. On Linux and
+# macOS the crate builds WebRTC itself (needs meson, ninja and clang); on
+# Windows it's built first by scripts/build-webrtc-windows.ps1. Without the
+# `echo` feature, noise suppression uses RNNoise instead.
+[target.'cfg(not(windows))'.dependencies.webrtc-audio-processing]
+version = "~2.1"
+features = ["bundled"]
+optional = true
+
+[target.'cfg(windows)'.dependencies.webrtc-audio-processing]
+version = "~2.1"
+optional = true
+

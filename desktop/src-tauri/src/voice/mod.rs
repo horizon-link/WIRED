@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wired_core::{Node, VoiceState};
 
 use crate::{AppState, Res};
-use apps::{App, Sharing};
+use apps::{App, OnItsOwn, Sharing, What};
 use dsp::{Cleanup, HAS_ECHO_CANCELLATION};
 use engine::{Engine, Live, Mode, usual_volume};
 
@@ -68,8 +68,10 @@ pub struct Voice {
     engine: Mutex<Option<(Engine, bool)>>,
     /// The app whose sound you share in the call.
     sharing: Mutex<Option<Sharing>>,
-    /// Its sound, on the way to the echo cancellation.
-    shared_sound: devices::Queue,
+    on_its_own: OnItsOwn,
+    /// The sound of that app and of your shared screen, on the way to the echo
+    /// cancellation.
+    shared_sound: [devices::Queue; 2],
 }
 
 impl Voice {
@@ -84,6 +86,7 @@ impl Voice {
             settings: Mutex::new(settings),
             engine: Mutex::new(None),
             sharing: Mutex::new(None),
+            on_its_own: Default::default(),
             shared_sound: Default::default(),
         }
     }
@@ -137,7 +140,19 @@ impl Voice {
     fn stop_sharing(&self) {
         let old = self.sharing.lock().unwrap().take();
         drop(old);
-        self.shared_sound.lock().unwrap().clear();
+        *self.on_its_own.lock().unwrap() = None;
+        self.shared_sound[0].lock().unwrap().clear();
+    }
+
+    pub fn start_sound(&self, node: Node, what: What) -> anyhow::Result<Sharing> {
+        let heard = match &what {
+            What::App(app) => {
+                *self.on_its_own.lock().unwrap() = Some(app.id.clone());
+                &self.shared_sound[0]
+            }
+            What::Screen { .. } => &self.shared_sound[1],
+        };
+        Sharing::start(node, what, self.on_its_own.clone(), heard.clone())
     }
 
     fn in_call(&self) -> bool {
@@ -172,10 +187,15 @@ pub async fn voice_join(
 }
 
 #[tauri::command]
-pub async fn voice_leave(state: State<'_, AppState>) -> Res<VoiceState> {
-    let node = crate::node(&state).await;
+pub async fn voice_leave(app: AppHandle) -> Res<VoiceState> {
+    let node = crate::node(&app.state::<AppState>()).await;
     node.voice_leave();
-    state.voice.stop();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        state.screen.stop();
+        state.voice.stop();
+    })
+    .await;
     Ok(node.voice_state())
 }
 
@@ -222,7 +242,7 @@ pub async fn voice_share(app: AppHandle, app_to_share: Option<App>) -> Res<Voice
         move || {
             let voice = &app.state::<AppState>().voice;
             voice.stop_sharing();
-            let sharing = Sharing::start(node, wanted, voice.shared_sound.clone())?;
+            let sharing = voice.start_sound(node, What::App(wanted))?;
             *voice.sharing.lock().unwrap() = Some(sharing);
             anyhow::Ok(())
         }

@@ -9,6 +9,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::RecvTimeoutError,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -47,6 +48,23 @@ struct Stream {
 /// 48 kHz stereo, left and right in turn.
 type Samples = Arc<Mutex<VecDeque<f32>>>;
 
+/// Where the sound of other apps comes from.
+trait Source: Send + Sync + 'static {
+    /// Records until it's dropped.
+    type Recording: Send + 'static;
+
+    fn streams(&self) -> anyhow::Result<Vec<Stream>>;
+
+    /// Starts recording one stream. That can take long, so it has to stop trying
+    /// once `give_up` is set.
+    fn record(
+        &self,
+        key: u32,
+        into: Samples,
+        give_up: &AtomicBool,
+    ) -> anyhow::Result<Self::Recording>;
+}
+
 /// The apps that have sound right now, each once.
 pub fn list() -> anyhow::Result<Vec<App>> {
     let mut apps: Vec<App> = system::System::new()?
@@ -64,11 +82,30 @@ pub fn list() -> anyhow::Result<Vec<App>> {
 
 /// How often to look for streams the app opened or closed.
 const LOOK_EVERY: Duration = Duration::from_millis(400);
+/// A stream that couldn't be recorded gets another try after this long.
+const TRY_AGAIN: Duration = Duration::from_secs(5);
+/// Longer than this, and the app is probably paused. Then it's shared already,
+/// and heard once it plays.
+const FIRST_SOUND: Duration = Duration::from_secs(1);
 /// Below this it's silence (dB), and after this long nothing is sent.
 const SILENCE_DB: f32 = -90.0;
 const SILENT_PACKETS: u32 = 50;
 
-/// Shares an app's sound with everyone in the call until it's dropped.
+/// What to share the sound of.
+#[derive(Clone, Debug)]
+pub enum What {
+    /// One app, for everyone in the call.
+    App(App),
+    /// What goes with a shared screen, for who watches it: one app by its id,
+    /// or everything.
+    Screen { only: Option<String> },
+}
+
+/// The app that's shared on its own (by its id). A shared screen leaves it out,
+/// or whoever watches would hear it twice.
+pub type OnItsOwn = Arc<Mutex<Option<String>>>;
+
+/// Shares sound with the call until it's dropped.
 pub struct Sharing {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -77,11 +114,16 @@ pub struct Sharing {
 impl Sharing {
     /// `heard` also gets the sound (mono), so your microphone's echo
     /// cancellation knows about it when you use speakers.
-    pub fn start(node: Node, app: App, heard: Samples) -> anyhow::Result<Self> {
+    pub fn start(
+        node: Node,
+        what: What,
+        on_its_own: OnItsOwn,
+        heard: Samples,
+    ) -> anyhow::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, started) = std::sync::mpsc::channel();
         let thread = {
-            let (stop, id) = (stop.clone(), app.id.clone());
+            let stop = stop.clone();
             std::thread::Builder::new()
                 .name("wired-sharing".into())
                 .spawn(move || {
@@ -95,7 +137,24 @@ impl Sharing {
                     // Also over when the call ended some other way (the
                     // channel or the group was deleted).
                     let in_call = || node.voice_state().channel.is_some();
-                    follow(&id, &stop, in_call, ready, |samples| {
+                    let wanted = |app: &App| match &what {
+                        What::App(one) => app.id == one.id,
+                        What::Screen { only: Some(id) } => app.id == *id,
+                        What::Screen { only: None } => {
+                            on_its_own.lock().unwrap().as_ref() != Some(&app.id)
+                        }
+                    };
+                    let system = match system::System::new() {
+                        Ok(s) => Arc::new(s),
+                        Err(e) => {
+                            let _ = ready.send(Err(e));
+                            return;
+                        }
+                    };
+                    // With a screen, one app that can't be recorded is no
+                    // reason to go without the others.
+                    let picky = matches!(what, What::App(_));
+                    follow(&system, wanted, picky, &stop, in_call, ready, |samples| {
                         if let Ok(mut q) = heard.lock() {
                             q.extend(
                                 samples
@@ -108,7 +167,10 @@ impl Sharing {
                             q.drain(..extra);
                         }
                         if let Some((seq, opus)) = encoder.encode(samples) {
-                            node.send_shared(seq, &opus);
+                            match what {
+                                What::App(_) => node.send_shared(seq, &opus),
+                                What::Screen { .. } => node.send_screen_sound(seq, &opus),
+                            }
                         }
                     });
                 })?
@@ -133,73 +195,150 @@ impl Drop for Sharing {
     }
 }
 
-/// Records every stream of the app, also ones it opens later, and hands over
-/// their mix 20 ms at a time.
-fn follow(
-    id: &str,
+/// A stream we record, or try to.
+enum Take<R> {
+    /// On a thread of its own: one app that doesn't answer must not hold up the
+    /// sound of the others.
+    Starting(Arc<AtomicBool>),
+    Recording(#[allow(dead_code)] R, Samples),
+    Failed(Instant),
+}
+
+impl<R> Drop for Take<R> {
+    fn drop(&mut self) {
+        if let Take::Starting(give_up) = self {
+            give_up.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Records every stream of the apps, also ones they open later, and hands over
+/// their mix 20 ms at a time. With `picky`, it fails when nothing can be
+/// recorded at first.
+fn follow<S: Source>(
+    system: &Arc<S>,
+    wanted: impl Fn(&App) -> bool,
+    picky: bool,
     stop: &AtomicBool,
-    wanted: impl Fn() -> bool,
+    go_on: impl Fn() -> bool,
     ready: std::sync::mpsc::Sender<anyhow::Result<()>>,
     mut each: impl FnMut(&[f32]),
 ) {
-    let system = match system::System::new() {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    let mut recording: HashMap<u32, (system::Recording, Samples)> = HashMap::new();
+    let mut takes: HashMap<u32, Take<S::Recording>> = HashMap::new();
+    let (started, starting) = std::sync::mpsc::channel();
     let mut mixer = Mixer::default();
     let mut packet = Vec::with_capacity(PACKET * 2);
-    let mut looked: Option<Instant> = None;
     let mut ready = Some(ready);
-    while !stop.load(Ordering::Relaxed) {
-        if looked.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
-            looked = Some(Instant::now());
-            if !wanted() {
-                return;
-            }
-            if let Ok(streams) = system.streams() {
-                let mine: Vec<u32> = streams
-                    .iter()
-                    .filter(|s| s.app.id == id)
-                    .map(|s| s.key)
-                    .collect();
-                recording.retain(|key, _| mine.contains(key));
-                let mut problem = None;
-                for key in mine {
-                    if recording.contains_key(&key) {
-                        continue;
-                    }
-                    let samples = Samples::default();
-                    match system.record(key, samples.clone()) {
-                        Ok(r) => {
-                            recording.insert(key, (r, samples));
-                        }
-                        Err(e) => problem = Some(e),
-                    }
-                }
-                // Only the first look decides whether it works. Later the app
-                // may be closed and opened again.
-                if let Some(ready) = ready.take() {
-                    let result = match problem {
-                        Some(e) if recording.is_empty() => Err(e),
-                        _ => Ok(()),
-                    };
-                    let failed = result.is_err();
-                    let _ = ready.send(result);
-                    if failed {
+    let mut problem = None;
+    let began = Instant::now();
+    // Looks for streams on a thread of its own too, which ends with `look`.
+    let (look, looking) = std::sync::mpsc::channel::<()>();
+    let (found, streams) = std::sync::mpsc::channel();
+    let looker = {
+        let system = system.clone();
+        std::thread::Builder::new()
+            .name("wired-streams".into())
+            .spawn(move || {
+                loop {
+                    let _ = found.send(system.streams());
+                    if looking.recv_timeout(LOOK_EVERY) != Err(RecvTimeoutError::Timeout) {
                         return;
                     }
                 }
+            })
+    };
+    if let Err(e) = looker {
+        let _ = ready.take().map(|r| r.send(Err(e.into())));
+        return;
+    }
+    let mut looked = false;
+    let mut checked = Instant::now();
+    while !stop.load(Ordering::Relaxed) {
+        if checked.elapsed() >= LOOK_EVERY {
+            checked = Instant::now();
+            if !go_on() {
+                break;
             }
         }
-        while mixer.next(recording.iter().map(|(k, (_, s))| (*k, s)), &mut packet) {
+        if let Ok(streams) = streams.try_recv() {
+            looked = true;
+            if let Ok(streams) = streams {
+                let mine: Vec<u32> = streams
+                    .iter()
+                    .filter(|s| wanted(&s.app))
+                    .map(|s| s.key)
+                    .collect();
+                takes.retain(|key, take| {
+                    mine.contains(key)
+                        && !matches!(take, Take::Failed(at) if at.elapsed() > TRY_AGAIN)
+                });
+                for key in mine {
+                    if takes.contains_key(&key) {
+                        continue;
+                    }
+                    let give_up = Arc::new(AtomicBool::new(false));
+                    takes.insert(key, Take::Starting(give_up.clone()));
+                    let (system, started) = (system.clone(), started.clone());
+                    let spawned = std::thread::Builder::new()
+                        .name("wired-record".into())
+                        .spawn(move || {
+                            let samples = Samples::default();
+                            let result = system.record(key, samples.clone(), &give_up);
+                            let _ = started.send((key, give_up, result.map(|r| (r, samples))));
+                        });
+                    if spawned.is_err() {
+                        takes.insert(key, Take::Failed(Instant::now()));
+                    }
+                }
+            }
+        }
+        while let Ok((key, give_up, result)) = starting.try_recv() {
+            // It closed in the meantime.
+            if give_up.load(Ordering::Relaxed) {
+                continue;
+            }
+            let take = match result {
+                Ok((recording, samples)) => Take::Recording(recording, samples),
+                Err(e) => {
+                    eprintln!("sound: couldn't record an app: {e:#}");
+                    problem = Some(e);
+                    Take::Failed(Instant::now())
+                }
+            };
+            takes.insert(key, take);
+        }
+        // Only the start decides whether it works. Later the app may be closed
+        // and opened again.
+        if ready.is_some() {
+            let any = |f: fn(&Take<S::Recording>) -> bool| takes.values().any(f);
+            let waiting = !looked || any(|t| matches!(t, Take::Starting(_)));
+            let result = if !picky || any(|t| matches!(t, Take::Recording(..))) {
+                Some(Ok(()))
+            } else if waiting && began.elapsed() < FIRST_SOUND {
+                None
+            } else {
+                Some(problem.take().map_or(Ok(()), Err))
+            };
+            if let Some(result) = result {
+                let failed = result.is_err();
+                let _ = ready.take().map(|r| r.send(result));
+                if failed {
+                    break;
+                }
+            }
+        }
+        let recording = || {
+            takes.iter().filter_map(|(key, take)| match take {
+                Take::Recording(_, samples) => Some((*key, samples)),
+                _ => None,
+            })
+        };
+        while mixer.next(recording(), &mut packet) {
             each(&packet);
         }
         std::thread::sleep(Duration::from_millis(4));
     }
+    drop(look);
 }
 
 /// Adds an app's streams together. One of them sets the pace, because each
@@ -319,6 +458,94 @@ mod tests {
         assert!(silence.check(&[0.1; FULL]));
     }
 
+    /// Three apps: 1 plays, 2 never answers, 3 can't be recorded.
+    struct Fake;
+
+    struct Playing(Arc<AtomicBool>);
+
+    impl Drop for Playing {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl Source for Fake {
+        type Recording = Playing;
+
+        fn streams(&self) -> anyhow::Result<Vec<Stream>> {
+            Ok((1..=3)
+                .map(|key| Stream {
+                    key,
+                    app: App {
+                        name: key.to_string(),
+                        id: key.to_string(),
+                    },
+                })
+                .collect())
+        }
+
+        fn record(&self, key: u32, into: Samples, give_up: &AtomicBool) -> anyhow::Result<Playing> {
+            match key {
+                1 => {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let over = stop.clone();
+                    std::thread::spawn(move || {
+                        while !over.load(Ordering::Relaxed) {
+                            into.lock().unwrap().extend([0.25; FULL]);
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                    });
+                    Ok(Playing(stop))
+                }
+                2 => {
+                    while !give_up.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    anyhow::bail!("gone")
+                }
+                _ => anyhow::bail!("broken"),
+            }
+        }
+    }
+
+    /// Follows some of the fake apps for this long: how it started, and when
+    /// each packet came.
+    fn follow_fake(apps: &[&str], picky: bool, ms: u64) -> (anyhow::Result<()>, Vec<Instant>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stop, began, mut heard) = (AtomicBool::new(false), Instant::now(), Vec::new());
+        let fake = Arc::new(Fake);
+        follow(
+            &fake,
+            |a| apps.contains(&a.id.as_str()),
+            picky,
+            &stop,
+            || began.elapsed() < Duration::from_millis(ms),
+            tx,
+            |_| heard.push(Instant::now()),
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(Arc::strong_count(&fake), 1, "a thread stayed behind");
+        (rx.recv().unwrap(), heard)
+    }
+
+    #[test]
+    fn an_app_that_hangs_does_not_hold_up_the_others() {
+        let (started, heard) = follow_fake(&["1", "2", "3"], false, 1500);
+        started.unwrap();
+        assert!(heard.len() > 40, "{}", heard.len());
+        let gap = heard.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        assert!(gap < Duration::from_millis(300), "{gap:?}");
+    }
+
+    #[test]
+    fn one_app_that_cannot_be_recorded_says_so() {
+        assert!(follow_fake(&["3"], true, 1500).0.is_err());
+        // It may only be paused.
+        assert!(follow_fake(&["2"], true, 1500).0.is_ok());
+        // With a screen, the picture is what matters.
+        assert!(follow_fake(&["3"], false, 500).0.is_ok());
+    }
+
     /// Needs a sound server playing the program in `APP`:
     /// `APP=pw-cat cargo test records_only_one_app -- --ignored`
     #[test]
@@ -333,7 +560,9 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let started = Instant::now();
         follow(
-            &id,
+            &Arc::new(system::System::new().unwrap()),
+            |a: &App| a.id == id,
+            true,
             &stop,
             || true,
             tx,

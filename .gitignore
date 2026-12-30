@@ -13,3 +13,6 @@ desktop/src-tauri/gen/
 
 # Windows WebRTC build (scripts/build-webrtc-windows.ps1)
 target-webrtc/
+
+# Newer PipeWire headers (scripts/pipewire-headers.sh)
+target-pipewire/

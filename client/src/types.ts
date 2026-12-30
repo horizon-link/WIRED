@@ -162,7 +162,39 @@ export interface VoiceMember {
   me: boolean;
   /** The app whose sound they share, if any. */
   sharing?: string | null;
+  /** Their shared screen, if any. */
+  screen?: { sound: boolean } | null;
 }
+
+/** What can be shared, when WIRED asks that itself instead of the system. */
+export interface ScreenOptions {
+  /** The system shows its own dialog, after you start. */
+  system_asks: boolean;
+  screens: { id: string; name: string }[];
+  windows: { id: string; name: string }[];
+}
+
+export type ScreenPick = "any_screen" | "any_window" | { screen: string } | { window: string };
+export type ScreenSound = "all" | "none" | { app: string };
+
+export interface ScreenQuality {
+  height: number;
+  fps: number;
+}
+
+/** How your own share goes. */
+export interface ScreenStatus {
+  viewers: number;
+  /** Who compresses the video, once someone watches. */
+  by: "GPU" | "CPU" | null;
+  width: number;
+  height: number;
+  /** At most. The processor stops at 30. */
+  fps: number;
+}
+
+/** What a shared screen's volume and mute are saved under. */
+export const screenId = (member: string) => `screen:${member}`;
 
 /** An app that's playing something and can be shared in a call. */
 export interface SoundApp {

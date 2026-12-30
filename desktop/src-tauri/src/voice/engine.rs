@@ -15,7 +15,7 @@ use std::{
 
 use serde::Serialize;
 use tokio::sync::mpsc;
-use wired_core::{Node, VoicePacket};
+use wired_core::{Node, VoicePacket, node::Sound};
 
 use super::{
     devices::{self, Queue},
@@ -51,6 +51,11 @@ pub struct Live {
 /// volume and mute.
 pub fn shared_id(member: &str) -> String {
     format!("{SHARED}{member}")
+}
+
+/// The same for the sound of a friend's shared screen.
+pub fn screen_id(member: &str) -> String {
+    format!("screen:{member}")
 }
 
 const SHARED: &str = "shared:";
@@ -93,7 +98,7 @@ impl Engine {
         input: Option<String>,
         output: Option<String>,
         live: Live,
-        sharing: Queue,
+        sharing: [Queue; 2],
         on_levels: impl Fn(Levels) + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -168,8 +173,8 @@ impl Cushion {
 }
 
 struct Friend {
-    /// This is an app they share, in stereo.
-    shared: bool,
+    /// An app or screen they share.
+    stereo: bool,
     jitter: Jitter,
     /// The 20 ms decoded last, played as two 10 ms halves.
     decoded: Vec<f32>,
@@ -181,7 +186,7 @@ fn run(
     input: Option<String>,
     output: Option<String>,
     live: Arc<Mutex<Live>>,
-    sharing: Queue,
+    sharing: [Queue; 2],
     stop: Arc<AtomicBool>,
     on_levels: impl Fn(Levels),
 ) {
@@ -304,19 +309,24 @@ fn run(
                         let Some((seq, opus)) = unpack(&p.data) else {
                             continue;
                         };
-                        let id = if p.shared { shared_id(&p.from) } else { p.from };
+                        let id = match p.sound {
+                            Sound::Voice => p.from,
+                            Sound::App => shared_id(&p.from),
+                            Sound::Screen => screen_id(&p.from),
+                        };
                         let friend = match friends.get_mut(&id) {
                             Some(f) => f,
                             None => {
-                                let jitter = if p.shared {
-                                    Jitter::shared()
-                                } else {
-                                    Jitter::new()
+                                let jitter = match p.sound {
+                                    Sound::Voice => Jitter::new(),
+                                    Sound::App => Jitter::shared(),
+                                    Sound::Screen => Jitter::screen(),
                                 };
                                 let Ok(jitter) = jitter else { continue };
-                                let channels = if p.shared { 2 } else { 1 };
+                                let stereo = p.sound != Sound::Voice;
+                                let channels = if stereo { 2 } else { 1 };
                                 friends.entry(id).or_insert(Friend {
-                                    shared: p.shared,
+                                    stereo,
                                     jitter,
                                     decoded: vec![0.0; PACKET * channels],
                                     has_audio: false,
@@ -344,7 +354,7 @@ fn run(
                     .get(id)
                     .copied()
                     .unwrap_or_else(|| usual_volume(id));
-                if friend.shared {
+                if friend.stereo {
                     let part = &friend.decoded[half * BLOCK * 2..(half + 1) * BLOCK * 2];
                     mix_into(&mut play, part, volume);
                 } else {
@@ -356,11 +366,13 @@ fn run(
 
         // 3. Clean your mic, decide if you're talking.
         to_mono(&play, &mut played);
-        // The app you share comes out of your speakers too, just not from us.
-        if let Ok(mut q) = sharing.lock() {
-            let n = q.len().min(BLOCK);
-            for (p, s) in played.iter_mut().zip(q.drain(..n)) {
-                *p += s;
+        // What you share comes out of your speakers too, just not from us.
+        for shared in &sharing {
+            if let Ok(mut q) = shared.lock() {
+                let n = q.len().min(BLOCK);
+                for (p, s) in played.iter_mut().zip(q.drain(..n)) {
+                    *p += s;
+                }
             }
         }
         cleaner.played(&played);
@@ -648,7 +660,10 @@ mod tests {
         let started = Instant::now();
         let sharing = tokio::task::spawn_blocking({
             let a = a.clone();
-            move || apps::Sharing::start(a, app, Default::default()).unwrap()
+            move || {
+                let what = apps::What::App(app);
+                apps::Sharing::start(a, what, Default::default(), Default::default()).unwrap()
+            }
         })
         .await
         .unwrap();

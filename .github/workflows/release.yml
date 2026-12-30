@@ -22,7 +22,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libsoup-3.0-dev \
-            libasound2-dev libclang-dev
+            libasound2-dev libpipewire-0.3-dev libclang-dev nasm
           # WebRTC (echo cancellation) needs a newer meson than this Ubuntu has.
           python3 -m pip install meson ninja
       - uses: actions/setup-node@v5
@@ -34,7 +34,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
-      - run: cargo build --release --locked
+      # This Ubuntu's PipeWire headers are too old for screen sharing.
+      - run: |
+          export PKG_CONFIG_PATH="$(sh "$GITHUB_WORKSPACE/scripts/pipewire-headers.sh")"
+          cargo build --release --locked
         working-directory: desktop/src-tauri
       - run: sh scripts/package-linux.sh
       - uses: actions/upload-artifact@v6
@@ -78,6 +81,11 @@ jobs:
             }
           }
       - run: python -m pip install meson ninja
+      # Makes compressing a shared screen on the processor much faster.
+      - run: |
+          choco install nasm -y --no-progress
+          "$env:ProgramFiles\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        shell: pwsh
       # Echo cancellation. If WebRTC doesn't build, the release still goes out
       # with noise suppression only (RNNoise).
       - name: Restore the WebRTC build

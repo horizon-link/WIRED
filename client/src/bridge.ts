@@ -13,6 +13,11 @@ import type {
   Storage,
   Status,
   UpdateInfo,
+  ScreenOptions,
+  ScreenPick,
+  ScreenQuality,
+  ScreenSound,
+  ScreenStatus,
   SoundApp,
   VoiceLevels,
   VoiceSettings,
@@ -130,6 +135,24 @@ export interface Bridge {
   voiceApps(): Promise<SoundApp[]>;
   /** Shares an app's sound with the call, or stops with null. */
   voiceShare(app: SoundApp | null): Promise<VoiceState>;
+
+  // --- shared screens
+  screenOptions(): Promise<ScreenOptions>;
+  /** False when they changed their mind in the system's dialog. */
+  screenStart(picked: ScreenPick, quality: ScreenQuality, sound: ScreenSound): Promise<boolean>;
+  screenStop(): Promise<VoiceState>;
+  screenStatus(): Promise<ScreenStatus | null>;
+  /** Your share ended by itself. Says why, if something went wrong. */
+  onScreenEnded(handler: (why: string | null) => void): Promise<() => void>;
+  /**
+   * Watches someone's screen. Each message is a compressed picture, or with
+   * `decoded`, one that's ready to show.
+   */
+  screenWatch(member: string, decoded: boolean, frames: (message: ArrayBuffer) => void): Promise<void>;
+  /** How many decoded pictures were shown, so no more pile up. */
+  screenShown(count: number): Promise<void>;
+  screenUnwatch(member: string): Promise<void>;
+  windowFullscreen(on: boolean): Promise<void>;
   voiceDevices(): Promise<DeviceList>;
   voiceSettings(): Promise<VoiceSettingsView>;
   setVoiceSettings(settings: VoiceSettings): Promise<void>;
@@ -149,7 +172,7 @@ export function inTauri(): boolean {
 }
 
 async function tauriBridge(): Promise<Bridge> {
-  const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
+  const { invoke, convertFileSrc, Channel: Pipe } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const asUrl = (path: string | null) => (path ? convertFileSrc(path) : null);
   return {
@@ -243,6 +266,19 @@ async function tauriBridge(): Promise<Bridge> {
     voiceState: () => invoke("voice_state"),
     voiceApps: () => invoke("voice_apps"),
     voiceShare: (app) => invoke("voice_share", { appToShare: app }),
+    screenOptions: () => invoke("screen_options"),
+    screenStart: (picked, quality, sound) => invoke("screen_start", { picked, quality, sound }),
+    screenStop: () => invoke("screen_stop"),
+    screenStatus: () => invoke("screen_status"),
+    onScreenEnded: (handler) => listen<string | null>("wired-screen-ended", (e) => handler(e.payload)),
+    screenWatch: (member, decoded, handler) => {
+      const frames = new Pipe<ArrayBuffer>();
+      frames.onmessage = handler;
+      return invoke("screen_watch", { member, decoded, frames });
+    },
+    screenShown: (count) => invoke("screen_shown", { count }),
+    screenUnwatch: (member) => invoke("screen_unwatch", { member }),
+    windowFullscreen: (on) => invoke("window_fullscreen", { on }),
     voiceDevices: () => invoke("voice_devices"),
     voiceSettings: () => invoke("voice_settings"),
     setVoiceSettings: (settings) => invoke("set_voice_settings", { settings }),

@@ -755,3 +755,202 @@ button.voice-avatar {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+
+.voice-state.shares-screen {
+  color: var(--signal);
+}
+
+/* --- shared screens --------------------------------------------------------------- */
+
+.screen-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--signal) 8%, var(--panel));
+}
+
+.screen-bar > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.screen-bar .voice-icon {
+  color: var(--signal);
+}
+
+.screen-bar button {
+  padding: 6px 18px;
+}
+
+.screen-facts {
+  margin-left: 12px;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* The space for the screen. The screen itself lies over it (.screen-view), so
+   it goes on playing in the corner when you open another channel. */
+.screen-stage {
+  flex: 1 1 0;
+  min-height: 120px;
+}
+
+.screen-view {
+  position: absolute;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: #000;
+}
+
+.screen-view.small {
+  right: 20px;
+  top: 72px;
+  width: min(320px, 42%);
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.5);
+}
+
+.screen-view.small canvas {
+  cursor: pointer;
+}
+
+.screen-view.full {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+}
+
+.screen-view.full.idle {
+  cursor: none;
+}
+
+.screen-view canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.screen-note {
+  position: relative;
+  max-width: 44ch;
+  margin: 0;
+  padding: 16px;
+  color: #b9c4c6;
+  text-align: center;
+}
+
+.screen-name,
+.screen-controls {
+  position: absolute;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  background: rgb(0 0 0 / 0.72);
+  color: #e6eeee;
+  font-size: 12px;
+  transition: opacity 0.15s;
+}
+
+.screen-name {
+  left: 12px;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.screen-controls {
+  right: 12px;
+}
+
+.screen-view.idle .screen-name,
+.screen-view.idle .screen-controls {
+  opacity: 0;
+}
+
+.screen-view.small .screen-name,
+.screen-view.small .screen-volume {
+  display: none;
+}
+
+.screen-view.small .screen-controls {
+  right: 6px;
+  bottom: 6px;
+}
+
+.screen-controls input[type="range"] {
+  width: 110px;
+}
+
+.screen-view.small .screen-controls input[type="range"] {
+  width: 80px;
+}
+
+.screen-controls input[type="range"]::-webkit-slider-thumb {
+  background: #e6eeee;
+}
+
+.screen-volume {
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.screen-button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  border: none;
+  background: none;
+  color: inherit;
+}
+
+.screen-button:hover,
+.screen-button[aria-pressed="true"] {
+  color: var(--signal);
+}
+
+/* While a screen is open, everyone moves to a row below it. */
+.voice-tiles.strip {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  justify-content: safe center;
+  max-width: none;
+  padding: 12px 24px;
+  overflow: auto hidden;
+}
+
+.voice-tiles.strip .voice-tile {
+  flex: 0 0 132px;
+  gap: 4px;
+  padding: 10px 10px 8px;
+}
+
+.voice-tiles.strip .voice-avatar {
+  width: 36px;
+  height: 36px;
+  font-size: 18px;
+}
+
+.voice-tiles.strip .sound-from {
+  display: none;
+}
+
+.voice-tiles.strip .voice-volume {
+  grid-template-columns: 1fr;
+}
+
+.voice-tiles.strip .voice-volume-value {
+  display: none;
+}

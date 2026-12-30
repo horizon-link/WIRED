@@ -718,7 +718,8 @@ async fn voice_reaches_people_in_the_same_channel() {
         a.send_shared(300 + i, &[7; 60]);
     }
     let packet = heard.recv().await.unwrap();
-    assert!(packet.shared && packet.data.len() == 62 && packet.data[0] == 1);
+    assert_eq!(packet.sound, wired_core::node::Sound::App);
+    assert!(packet.data.len() == 62 && packet.data[0] == 1);
     a.voice_share(None).unwrap();
     until("b sees it stopped", || {
         b.voice_state().members.iter().all(|m| m.sharing.is_none())
@@ -1500,4 +1501,99 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn a_shared_screen_reaches_only_who_watches() {
+    use wired_core::node::{ScreenInfo, Sound};
+    let (da, db, dc) = (
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+        TempDir::new().unwrap(),
+    );
+    let (a, b) = pair(&da, &db).await;
+    let c = joins(&a, &dc, "mika").await;
+    let voice = find(&a, "voice").unwrap();
+    until("c has the channels", || find(&c, "voice").is_some()).await;
+    assert!(a.screen_share(Some(ScreenInfo { sound: true })).is_err());
+    for node in [&a, &b, &c] {
+        node.voice_join(&voice).unwrap();
+    }
+    until("all in the call", || {
+        [&a, &b, &c]
+            .iter()
+            .all(|n| n.voice_state().members.len() == 3)
+    })
+    .await;
+    assert!(b.watch(a.id()).is_err(), "not shared yet");
+    a.screen_share(Some(ScreenInfo { sound: true })).unwrap();
+    let shows = |n: &Node| {
+        let members = n.voice_state().members;
+        members.iter().any(|m| m.id == a.id() && m.screen.is_some())
+    };
+    until("both can watch", || shows(&b) && shows(&c)).await;
+    assert_eq!(a.screen_watching().viewers, 0);
+
+    let mut heard = (b.voice_packets(), c.voice_packets());
+    let mut frames = b.watch(a.id()).unwrap();
+    until("b watches", || a.screen_watching().viewers == 1).await;
+    assert!(a.screen_watching().needs_key);
+
+    // Frames before a keyframe are of no use to a new viewer.
+    a.send_screen(false, 0, vec![9; 10].into());
+    for i in 0..60u64 {
+        a.send_screen(i % 20 == 0, i * 1000, vec![i as u8; 20_000].into());
+        a.send_screen_sound(i as u16, &[1; 100]);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for i in 0..60u64 {
+        let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv()).await;
+        let frame = frame.unwrap().unwrap();
+        assert_eq!((frame.key, frame.at), (i % 20 == 0, i * 1000));
+        assert_eq!(frame.data, vec![i as u8; 20_000]);
+    }
+    let packet = heard.0.recv().await.unwrap();
+    assert_eq!(packet.sound, Sound::Screen);
+    assert!(heard.1.try_recv().is_err(), "c isn't watching");
+    until("a knows b got it all", || {
+        let now = a.screen_watching();
+        now.behind.is_zero() && !now.needs_key
+    })
+    .await;
+
+    // A viewer that stops reading doesn't pile up: they skip ahead.
+    let sent = std::cell::Cell::new(60u64);
+    until("b falls behind", || {
+        a.send_screen(
+            sent.get().is_multiple_of(20),
+            sent.get() * 1000,
+            vec![1; 100_000].into(),
+        );
+        sent.set(sent.get() + 1);
+        a.screen_watching().needs_key
+    })
+    .await;
+    let catch_up = async {
+        loop {
+            a.send_screen(true, 7_000_000, vec![7; 100].into());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        _ = catch_up => unreachable!(),
+        found = async {
+            while let Some(f) = frames.recv().await {
+                if f.at == 7_000_000 { return true; }
+            }
+            false
+        } => assert!(found),
+    }
+
+    // Stopping ends it on their side.
+    a.screen_share(None).unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(5), async {
+        while frames.recv().await.is_some() {}
+    });
+    end.await.expect("the frames end");
+    assert!(b.watching().is_none());
 }

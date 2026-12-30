@@ -9,6 +9,7 @@ mod media;
 mod notify;
 mod preview;
 mod privacy;
+mod screen;
 mod update;
 mod voice;
 
@@ -43,6 +44,7 @@ struct AppState {
     last_check: LastCheck,
     media: media::MediaServer,
     voice: voice::Voice,
+    screen: screen::Screens,
 }
 
 type LastCheck = Arc<Mutex<Option<update::UpdateInfo>>>;
@@ -563,6 +565,14 @@ pub fn run() {
             voice::voice_state,
             voice::voice_apps,
             voice::voice_share,
+            screen::screen_options,
+            screen::screen_start,
+            screen::screen_stop,
+            screen::screen_status,
+            screen::screen_watch,
+            screen::screen_unwatch,
+            screen::screen_shown,
+            screen::window_fullscreen,
             voice::voice_devices,
             voice::voice_settings,
             voice::set_voice_settings,
@@ -594,6 +604,7 @@ pub fn run() {
                 node: RwLock::new(node),
                 forwarder: Mutex::new(Some(forwarder)),
                 voice: voice::Voice::new(&dir),
+                screen: Default::default(),
                 dir,
                 last_check,
                 media,
@@ -630,6 +641,7 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // Close connections cleanly so friends see us go offline right away.
             let state = app.state::<AppState>();
+            state.screen.stop();
             state.voice.stop();
             privacy::remove_window_dumps(app);
             tauri::async_runtime::block_on(async {
