@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-29
+
 ### Added
 
 - Anonymity mode. While the owner has it on (Settings, General), WIRED changes to contrasting colors for everyone, and turning it off erases every message and file sent in the meantime for everyone. Until then they're only kept in memory, encrypted, and never written to disk unless someone saves a file. Files can be up to 100 MB in it. Notifications don't say who wrote or what. Everyone needs this version: older ones don't receive these messages.
