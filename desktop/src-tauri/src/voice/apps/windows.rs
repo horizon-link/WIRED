@@ -424,7 +424,9 @@ mod tests {
     fn a_program_can_be_recorded() {
         let system = System::new().unwrap();
         let samples = Samples::default();
-        let recording = system.record(std::process::id(), samples).unwrap();
+        let recording = system
+            .record(std::process::id(), samples, &AtomicBool::new(false))
+            .unwrap();
         std::thread::sleep(Duration::from_millis(100));
         drop(recording);
     }

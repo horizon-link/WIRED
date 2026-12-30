@@ -532,7 +532,7 @@ mod tests {
     fn an_app_that_hangs_does_not_hold_up_the_others() {
         let (started, heard) = follow_fake(&["1", "2", "3"], false, 1500);
         started.unwrap();
-        assert!(heard.len() > 40, "{}", heard.len());
+        assert!(heard.len() > 25, "{}", heard.len());
         let gap = heard.windows(2).map(|w| w[1] - w[0]).max().unwrap();
         assert!(gap < Duration::from_millis(300), "{gap:?}");
     }

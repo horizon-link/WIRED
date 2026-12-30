@@ -884,6 +884,8 @@ mod tests {
             height: 720,
             fps: 30,
         });
+        // A graphics card may hold a few pictures back.
+        compressor.by = By::Cpu;
         let mut decoder = openh264::decoder::Decoder::new().unwrap();
         let mut messages = Vec::new();
         for n in 0..12 {
