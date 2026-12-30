@@ -292,6 +292,13 @@ enum Frame {
 
 /// The capability that means "understands voice frames and audio datagrams".
 const CAP_VOICE: &str = "voice1";
+/// Understands an app's sound shared in a call.
+const CAP_SHARED: &str = "shared1";
+/// Marks a packet with an app's sound instead of someone's voice, right after
+/// its number. In a voice packet that byte is Opus's own header, which is never
+/// 0xFF there: voice is mono, and that bit says stereo.
+const SHARED_MARK: u8 = 0xFF;
+const MAX_APP_NAME: usize = 40;
 /// How often to repeat our voice presence while in a voice channel.
 const VOICE_REFRESH: Duration = Duration::from_secs(3);
 /// After leaving, keep repeating that for this long.
@@ -305,6 +312,9 @@ pub struct VoicePresence {
     pub channel: Option<String>,
     pub muted: bool,
     pub deafened: bool,
+    /// The app whose sound they share. Older apps ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<String>,
 }
 
 /// Audio from someone in your voice channel: one encoded packet.
@@ -312,6 +322,8 @@ pub struct VoicePresence {
 pub struct VoicePacket {
     pub from: String,
     pub data: bytes::Bytes,
+    /// The sound of an app they share, in stereo, not their voice.
+    pub shared: bool,
 }
 
 /// Someone in a voice channel, for the UI.
@@ -323,6 +335,8 @@ pub struct VoiceMember {
     pub muted: bool,
     pub deafened: bool,
     pub me: bool,
+    /// The app whose sound they share.
+    pub sharing: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
@@ -457,6 +471,8 @@ struct Peer {
     have: BTreeMap<String, u64>,
     /// Understands voice.
     voice_capable: bool,
+    /// Understands an app's sound shared in a call.
+    hears_shared: bool,
     /// Their voice channel, as they last told us.
     voice: VoicePresence,
 }
@@ -1315,6 +1331,19 @@ impl Node {
         self.0.announce_voice();
     }
 
+    /// Says which app's sound you share in the call, or that you stopped.
+    pub fn voice_share(&self, app: Option<&str>) -> anyhow::Result<()> {
+        {
+            let mut me = self.0.voice.lock().unwrap();
+            if app.is_some() && me.channel.is_none() {
+                bail!("Join a voice channel first.");
+            }
+            me.sharing = app.map(app_name);
+        }
+        self.0.announce_voice();
+        Ok(())
+    }
+
     pub fn voice_state(&self) -> VoiceState {
         let inner = &self.0;
         let mine = inner.voice.lock().unwrap().clone();
@@ -1342,6 +1371,7 @@ impl Node {
                 muted: mine.muted,
                 deafened: mine.deafened,
                 me: true,
+                sharing: mine.sharing.clone(),
             });
         }
         for (id, peer) in inner.peers.lock().unwrap().iter() {
@@ -1355,6 +1385,7 @@ impl Node {
                     muted: peer.voice.muted,
                     deafened: peer.voice.deafened,
                     me: false,
+                    sharing: peer.voice.sharing.clone(),
                 });
             }
         }
@@ -1383,6 +1414,26 @@ impl Node {
         }
         for peer in inner.peers.lock().unwrap().values() {
             if peer.voice_capable && peer.voice.channel == mine.channel {
+                let _ = peer.conn.send_datagram(data.clone());
+            }
+        }
+    }
+
+    /// Sends one packet of the shared app's sound: its number, then the audio.
+    /// Being muted doesn't stop it: that's about your microphone.
+    pub fn send_shared(&self, seq: u16, opus: &[u8]) {
+        let inner = &self.0;
+        let mine = inner.voice.lock().unwrap().clone();
+        if mine.channel.is_none() || mine.sharing.is_none() || opus.len() + 3 > MAX_AUDIO_PACKET {
+            return;
+        }
+        let mut data = Vec::with_capacity(3 + opus.len());
+        data.extend_from_slice(&seq.to_be_bytes());
+        data.push(SHARED_MARK);
+        data.extend_from_slice(opus);
+        let data = bytes::Bytes::from(data);
+        for peer in inner.peers.lock().unwrap().values() {
+            if peer.hears_shared && peer.voice.channel == mine.channel {
                 let _ = peer.conn.send_datagram(data.clone());
             }
         }
@@ -1626,7 +1677,8 @@ impl Inner {
     }
 
     /// A peer told us where they are in voice.
-    fn peer_voice(&self, peer: &str, conn_id: u64, presence: VoicePresence) {
+    fn peer_voice(&self, peer: &str, conn_id: u64, mut presence: VoicePresence) {
+        presence.sharing = presence.sharing.as_deref().map(app_name);
         // Kept even if we don't know the channel yet: someone who just joined
         // hears where everyone is before the channel list has synced.
         // voice_state only shows real voice channels.
@@ -1699,12 +1751,19 @@ impl Inner {
             if !wanted {
                 continue;
             }
+            let shared = data.get(2) == Some(&SHARED_MARK);
+            let data = if shared {
+                [&data[..2], &data[3..]].concat().into()
+            } else {
+                data
+            };
             let sender = self.voice_in.lock().unwrap().clone();
             if let Some(tx) = sender {
                 // If the engine falls behind, drop audio rather than queue it.
                 let _ = tx.try_send(VoicePacket {
                     from: remote.clone(),
                     data,
+                    shared,
                 });
             }
         }
@@ -3005,7 +3064,7 @@ impl Inner {
             token,
             have: self.store.version_vector()?,
             addrs: self.known_addrs(),
-            caps: vec![CAP_VOICE.to_string()],
+            caps: vec![CAP_VOICE.to_string(), CAP_SHARED.to_string()],
         };
         let theirs = match first {
             Some(frame) => frame,
@@ -3041,6 +3100,7 @@ impl Inner {
             bail!("expected hello");
         };
         let voice_capable = caps.iter().any(|c| c == CAP_VOICE);
+        let hears_shared = caps.iter().any(|c| c == CAP_SHARED);
 
         // Who may connect: members, someone holding a valid invite, or (while
         // we're joining) the person who invited us.
@@ -3109,6 +3169,7 @@ impl Inner {
                     tx: tx.clone(),
                     have,
                     voice_capable,
+                    hears_shared,
                     voice: VoicePresence::default(),
                 },
             );
@@ -3205,6 +3266,12 @@ fn hang_up_soon(conns: Vec<Connection>, code: u32, why: &'static [u8]) {
             }
         });
     }
+}
+
+/// An app's name as shown to everyone: one short line.
+fn app_name(name: &str) -> String {
+    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    clean.trim().chars().take(MAX_APP_NAME).collect()
 }
 
 /// Whether a file of this size may be kept in memory, for anonymity mode.

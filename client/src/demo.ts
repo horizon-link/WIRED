@@ -15,6 +15,7 @@ import type {
   VoiceSettings,
   VoiceState,
 } from "./types";
+import { sharedId } from "./types";
 
 /** A made-up picture, drawn here so the demo needs no image files. */
 function demoPicture(): string {
@@ -107,6 +108,7 @@ export function demoBridge(preset: string | null): Bridge {
       const mic = voice.muted ? -100 : -60 + 30 * Math.max(0, Math.sin(t / 4)) + Math.random() * 6;
       const others = voice.members.filter((m) => !m.me && m.channel === voice.channel && !m.muted);
       const speaking = others.filter((_, i) => Math.sin(t / 7 + i * 2) > 0.3).map((m) => m.id);
+      speaking.push(...others.filter((m) => m.sharing).map((m) => sharedId(m.id)));
       const threshold = voiceSettings.sensitivity ?? -46;
       levelListeners.forEach((l) =>
         l({
@@ -121,13 +123,15 @@ export function demoBridge(preset: string | null): Bridge {
       );
     }, 100);
   }
+  let sharing: string | null = null;
   function setMe(channel: string | null) {
+    if (!channel) sharing = null;
     const others = voice.members.filter((m) => !m.me);
     voice = {
       ...voice,
       channel,
       members: channel
-        ? [{ id: me.id, name: me.name, channel, muted: voice.muted, deafened: voice.deafened, me: true }, ...others]
+        ? [{ id: me.id, name: me.name, channel, muted: voice.muted, deafened: voice.deafened, me: true, sharing }, ...others]
         : others,
     };
   }
@@ -243,7 +247,7 @@ export function demoBridge(preset: string | null): Bridge {
       }, 2000);
     }
     voice.members = [
-      { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false },
+      { id: kei.id, name: "kei", channel: "voice", muted: false, deafened: false, me: false, sharing: "Music player" },
       { id: "rei", name: "rei", channel: "voice", muted: true, deafened: false, me: false },
     ];
     messages.push(msg("chat", me, "going offline for a bit, back tonight", 600), msg("chat", kei, "ok, see you", 598));
@@ -542,6 +546,16 @@ export function demoBridge(preset: string | null): Bridge {
       return voice;
     },
     voiceState: async () => voice,
+    voiceApps: async () => [
+      { id: "browser", name: "Firefox" },
+      { id: "player", name: "Music player" },
+    ],
+    voiceShare: async (app) => {
+      sharing = app?.name ?? null;
+      setMe(voice.channel);
+      emit({ type: "voice" });
+      return voice;
+    },
     voiceDevices: async () => ({
       inputs: ["Built-in Microphone", "USB Headset"],
       outputs: ["Speakers", "USB Headset"],

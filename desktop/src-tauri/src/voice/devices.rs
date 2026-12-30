@@ -2,11 +2,14 @@
 //! PipeWire also provides), falling back to ALSA; on Windows, WASAPI.
 //!
 //! Audio arrives in the device's own format and rate and leaves here as 48 kHz
-//! mono f32 in a shared queue, and the other way round for playback.
+//! mono f32 in a shared queue, and the other way round for playback, in stereo.
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use cpal::{
@@ -20,6 +23,8 @@ use super::dsp::{RATE, Resampler};
 
 /// Samples waiting to be processed or played.
 pub type Queue = Arc<Mutex<VecDeque<f32>>>;
+/// How many times the speakers wanted sound and there was none.
+pub type RanDry = Arc<AtomicU32>;
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct DeviceList {
@@ -226,16 +231,22 @@ where
     Ok(stream)
 }
 
-/// Starts playback. Mono 48 kHz samples are taken from `queue`; silence when
-/// it runs dry.
-pub fn open_output(wanted: Option<&str>, queue: Queue) -> anyhow::Result<(Stream, String)> {
+/// Starts playback. Stereo 48 kHz samples (left and right in turn) are taken
+/// from `queue`; silence when it runs dry.
+pub fn open_output(
+    wanted: Option<&str>,
+    queue: Queue,
+    dry: RanDry,
+) -> anyhow::Result<(Stream, String)> {
     let device =
         find(false, wanted).ok_or_else(|| anyhow::anyhow!("No speakers or headphones found."))?;
     let (config, format) = pick_config(&device, false)?;
-    let stream = with_small_buffer(&config, 20, |c| {
+    // Music has no pauses to hide a gap in: less than this left some on a busy
+    // computer.
+    let stream = with_small_buffer(&config, 30, |c| {
         any_format!(
             format,
-            |T| output_stream::<T>(&device, c, queue.clone()),
+            |T| output_stream::<T>(&device, c, queue.clone(), dry.clone()),
             "speakers"
         )
     })?;
@@ -243,37 +254,56 @@ pub fn open_output(wanted: Option<&str>, queue: Queue) -> anyhow::Result<(Stream
     Ok((stream, name(&device)))
 }
 
-fn output_stream<T>(device: &Device, config: &StreamConfig, queue: Queue) -> anyhow::Result<Stream>
+fn output_stream<T>(
+    device: &Device,
+    config: &StreamConfig,
+    queue: Queue,
+    dry: RanDry,
+) -> anyhow::Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels.max(1) as usize;
-    let mut resampler = Resampler::new(RATE, config.sample_rate);
-    let mut pending: VecDeque<f32> = VecDeque::new();
+    // One per side.
+    let mut resamplers = [(); 2].map(|_| Resampler::new(RATE, config.sample_rate));
+    let mut pending: [VecDeque<f32>; 2] = Default::default();
     let mut chunk = Vec::new();
+    let mut side = Vec::new();
     let mut converted = Vec::new();
     let stream = device.build_output_stream::<T, _, _>(
         *config,
         move |data: &mut [T], _| {
             let frames = data.len() / channels;
             // Convert just enough 48 kHz audio to fill this request.
-            while pending.len() < frames {
+            while pending[0].len() < frames {
                 chunk.clear();
                 if let Ok(mut q) = queue.lock() {
-                    let n = q.len().min(480);
+                    let n = q.len().min(960) / 2 * 2;
                     chunk.extend(q.drain(..n));
                 }
                 if chunk.is_empty() {
+                    dry.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
-                converted.clear();
-                resampler.process(&chunk, &mut converted);
-                pending.extend(converted.iter().copied());
+                for (i, resampler) in resamplers.iter_mut().enumerate() {
+                    side.clear();
+                    side.extend(chunk.iter().skip(i).step_by(2));
+                    converted.clear();
+                    resampler.process(&side, &mut converted);
+                    pending[i].extend(converted.iter().copied());
+                }
             }
             for frame in data.chunks_mut(channels) {
-                let s = pending.pop_front().unwrap_or(0.0);
-                for out in frame {
-                    *out = T::from_sample(s);
+                let [l, r] = [0, 1].map(|i| pending[i].pop_front().unwrap_or(0.0));
+                let middle = (l + r) / 2.0;
+                let alone = frame.len() == 1;
+                for (i, out) in frame.iter_mut().enumerate() {
+                    *out = T::from_sample(match i {
+                        0 if !alone => l,
+                        1 => r,
+                        // One speaker, or the extra ones of a surround set.
+                        _ => middle,
+                    });
                 }
             }
         },

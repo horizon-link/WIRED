@@ -21,7 +21,7 @@ import { RemoveMemberDialog } from "./RemoveMemberDialog";
 import { Search } from "./Search";
 import { MAX_FILES, SendFilesDialog, type Outgoing } from "./SendFilesDialog";
 import { SettingsDialog } from "./SettingsDialog";
-import { HeadphonesIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
+import { HeadphonesIcon, MicIcon, MusicIcon, SpeakerIcon } from "./VoiceIcons";
 import { VoiceButtons, VoiceRoom } from "./VoiceRoom";
 import { Face } from "./Avatar";
 
@@ -660,7 +660,10 @@ export function Shell({ bridge, status }: Props) {
             {people.map((m) => {
               const talking = m.me ? !!levels?.talking : !!levels?.speaking.includes(m.id);
               return (
-                <li key={m.id} className={`voice-person${talking && !m.muted ? " talking" : ""}`}>
+                <li
+                  key={m.id}
+                  className={`voice-person${talking && !m.muted ? " talking" : ""}${m.sharing ? " shares" : ""}`}
+                >
                   <button type="button" className="voice-person-who" onClick={(e) => openPerson(m.id, e.currentTarget)}>
                     <span className="voice-mini" style={{ "--hue": avatarHue(m.id) } as CSSProperties}>
                       <Face id={m.id} name={m.name} />
@@ -678,6 +681,12 @@ export function Shell({ bridge, status }: Props) {
                         <MicIcon off size={12} />
                       </span>
                     )
+                  )}
+                  {m.sharing && (
+                    <span className="voice-shares">
+                      <MusicIcon size={12} />
+                      <span>{m.sharing}</span>
+                    </span>
                   )}
                 </li>
               );
@@ -810,6 +819,7 @@ export function Shell({ bridge, status }: Props) {
                 volumes={volumes}
                 mutedPeople={mutedPeople}
                 onVolume={setVolume}
+                onMute={setMuted}
                 onError={(text) => textChannels[0] && dispatch({ type: "system", channelId: textChannels[0].id, text })}
               />
             ) : active ? (

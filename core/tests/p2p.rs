@@ -704,6 +704,28 @@ async fn voice_reaches_people_in_the_same_channel() {
             .is_err()
     );
 
+    // An app's sound still goes out, once we say we share it.
+    a.send_shared(1, &[7; 60]);
+    a.voice_share(Some("TIDAL\n")).unwrap();
+    until("b sees what a shares", || {
+        let members = b.voice_state().members;
+        members
+            .iter()
+            .any(|m| m.sharing.as_deref() == Some("TIDAL"))
+    })
+    .await;
+    for i in 0..10 {
+        a.send_shared(300 + i, &[7; 60]);
+    }
+    let packet = heard.recv().await.unwrap();
+    assert!(packet.shared && packet.data.len() == 62 && packet.data[0] == 1);
+    a.voice_share(None).unwrap();
+    until("b sees it stopped", || {
+        b.voice_state().members.iter().all(|m| m.sharing.is_none())
+    })
+    .await;
+    while heard.try_recv().is_ok() {}
+
     // In another voice channel: not heard either.
     a.voice_set(false, false);
     let other = a.create_channel_of_kind("lounge", true).unwrap().id;

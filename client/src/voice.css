@@ -376,6 +376,100 @@ select:focus {
   text-align: right;
 }
 
+/* An app someone shares. */
+.voice-tile.sound .voice-avatar {
+  border-radius: var(--radius);
+}
+
+.sound-from {
+  margin-top: -6px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.sound-mute {
+  padding: 4px;
+  border: none;
+  background: none;
+  color: var(--faint);
+}
+
+.sound-mute:hover {
+  color: var(--phosphor);
+}
+
+.sound-mute.muted {
+  color: var(--blood);
+}
+
+.sound-stop {
+  padding: 4px 14px;
+}
+
+/* Next to the others, before Leave. */
+.voice-controls .voice-button.share {
+  order: -1;
+}
+
+.voice-button.on {
+  border-color: var(--signal);
+  color: var(--signal);
+}
+
+.voice-person.shares {
+  flex-wrap: wrap;
+}
+
+.voice-shares {
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 26px;
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.voice-shares span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sound-apps {
+  display: grid;
+  gap: 6px;
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.sound-app {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.sound-app:hover:not(:disabled) {
+  border-color: var(--signal);
+}
+
+.sound-app-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .voice-controls {
   display: grid;
   justify-items: center;

@@ -1,8 +1,9 @@
-import { useState, type CSSProperties } from "react";
+import { Fragment, useState, type CSSProperties } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { avatarHue } from "../lib/appearance";
-import type { Channel, VoiceLevels, VoiceMember, VoiceState } from "../types";
-import { HeadphonesIcon, LeaveIcon, MicIcon, SpeakerIcon } from "./VoiceIcons";
+import { SHARED_VOLUME, sharedId, type Channel, type VoiceLevels, type VoiceMember, type VoiceState } from "../types";
+import { ShareSoundDialog } from "./ShareSoundDialog";
+import { HeadphonesIcon, LeaveIcon, MicIcon, MusicIcon, SpeakerIcon } from "./VoiceIcons";
 import { Wires } from "./Wires";
 import { useOpenPerson } from "../lib/context";
 import { MutedForMe } from "./PersonCard";
@@ -17,15 +18,19 @@ interface Props {
   volumes: Record<string, number>;
   mutedPeople: string[];
   onVolume: (member: string, volume: number) => void;
+  onMute: (member: string, muted: boolean) => void;
   onError: (text: string) => void;
 }
 
 /** The call screen: who's in the voice channel, who's talking, and the controls. */
-export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, mutedPeople, onVolume, onError }: Props) {
+export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, mutedPeople, onVolume, onMute, onError }: Props) {
   const here = voice.members.filter((m) => m.channel === channel.id);
   const joined = voice.channel === channel.id;
   const elsewhere = voice.channel && !joined ? channels.find((c) => c.id === voice.channel) : null;
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const sharing = here.find((m) => m.me)?.sharing;
+  const stopSharing = () => bridge.voiceShare(null).catch((e) => onError(errorText(e)));
 
   async function join() {
     setBusy(true);
@@ -62,27 +67,53 @@ export function VoiceRoom({ bridge, channel, voice, levels, channels, volumes, m
 
       <ul className="voice-tiles">
         {here.map((m) => (
-          <Tile
-            key={m.id}
-            member={m}
-            talking={m.me ? !!levels?.talking : !!levels?.speaking.includes(m.id)}
-            volume={volumes[m.id] ?? 1}
-            mutedForMe={mutedPeople.includes(m.id)}
-            canAdjust={joined && !m.me && !mutedPeople.includes(m.id)}
-            onVolume={(v) => onVolume(m.id, v)}
-          />
+          <Fragment key={m.id}>
+            <Tile
+              member={m}
+              talking={m.me ? !!levels?.talking : !!levels?.speaking.includes(m.id)}
+              volume={volumes[m.id] ?? 1}
+              mutedForMe={mutedPeople.includes(m.id)}
+              canAdjust={joined && !m.me && !mutedPeople.includes(m.id)}
+              onVolume={(v) => onVolume(m.id, v)}
+            />
+            {m.sharing && (
+              <SoundTile
+                member={m}
+                app={m.sharing}
+                playing={joined && !m.me && !!levels?.speaking.includes(sharedId(m.id))}
+                volume={volumes[sharedId(m.id)] ?? SHARED_VOLUME}
+                muted={mutedPeople.includes(sharedId(m.id))}
+                canAdjust={joined && !m.me}
+                onVolume={(v) => onVolume(sharedId(m.id), v)}
+                onMute={(muted) => onMute(sharedId(m.id), muted)}
+                onStop={stopSharing}
+              />
+            )}
+          </Fragment>
         ))}
       </ul>
 
       <footer className="voice-controls">
         {joined ? (
-          <VoiceButtons bridge={bridge} voice={voice} large />
+          <div className="voice-buttons large">
+            <VoiceButtons bridge={bridge} voice={voice} large />
+            <button
+              type="button"
+              className={`voice-button share${sharing ? " on" : ""}`}
+              aria-pressed={!!sharing}
+              onClick={() => (sharing ? stopSharing() : setPicking(true))}
+            >
+              <MusicIcon size={18} />
+              <span>{sharing ? "Stop sharing" : "Share sound"}</span>
+            </button>
+          </div>
         ) : (
           <button type="button" className="primary voice-join" onClick={join} disabled={busy}>
             {elsewhere ? `Switch from ${elsewhere.name}` : "Join voice"}
           </button>
         )}
       </footer>
+      {picking && joined && <ShareSoundDialog bridge={bridge} onClose={() => setPicking(false)} />}
     </section>
   );
 }
@@ -125,21 +156,91 @@ function Tile({
           {state === "deafened" ? <HeadphonesIcon off size={14} /> : <MicIcon off size={14} />}
         </span>
       )}
+      {canAdjust && <Volume label={member.name} volume={volume} onVolume={onVolume} />}
+    </li>
+  );
+}
+
+/** An app someone shares: in the call like a person, with its own volume. */
+function SoundTile({
+  member,
+  app,
+  playing,
+  volume,
+  muted,
+  canAdjust,
+  onVolume,
+  onMute,
+  onStop,
+}: {
+  member: VoiceMember;
+  app: string;
+  playing: boolean;
+  volume: number;
+  muted: boolean;
+  canAdjust: boolean;
+  onVolume: (v: number) => void;
+  onMute: (muted: boolean) => void;
+  onStop: () => void;
+}) {
+  return (
+    <li className={`voice-tile sound${playing && !muted ? " talking" : ""}`}>
+      <span className="voice-avatar" style={{ "--hue": avatarHue(member.id) } as CSSProperties} aria-hidden="true">
+        <MusicIcon size={28} />
+      </span>
+      <span className="voice-name" title={app}>
+        {app}
+      </span>
+      <span className="sound-from">{member.me ? "Shared by you" : `Shared by ${member.name}`}</span>
+      {member.me && (
+        <button type="button" className="ghost sound-stop" onClick={onStop}>
+          Stop
+        </button>
+      )}
       {canAdjust && (
-        <label className="voice-volume">
-          <span className="sr-only">Volume for {member.name}</span>
-          <input
-            type="range"
-            min={0}
-            max={200}
-            step={5}
-            value={Math.round(volume * 100)}
-            onChange={(e) => onVolume(Number(e.target.value) / 100)}
-          />
-          <span className="voice-volume-value">{Math.round(volume * 100)}%</span>
-        </label>
+        <>
+          <button
+            type="button"
+            className={`voice-state sound-mute${muted ? " muted" : ""}`}
+            aria-pressed={muted}
+            onClick={() => onMute(!muted)}
+            title={muted ? "Unmute" : "Mute for me"}
+            aria-label={`${muted ? "Unmute" : "Mute"} ${app}`}
+          >
+            <SpeakerIcon off={muted} size={15} />
+          </button>
+          <Volume label={app} volume={volume} disabled={muted} onVolume={onVolume} />
+        </>
       )}
     </li>
+  );
+}
+
+function Volume({
+  label,
+  volume,
+  disabled,
+  onVolume,
+}: {
+  label: string;
+  volume: number;
+  disabled?: boolean;
+  onVolume: (v: number) => void;
+}) {
+  return (
+    <label className="voice-volume">
+      <span className="sr-only">Volume for {label}</span>
+      <input
+        type="range"
+        min={0}
+        max={200}
+        step={5}
+        disabled={disabled}
+        value={Math.round(volume * 100)}
+        onChange={(e) => onVolume(Number(e.target.value) / 100)}
+      />
+      <span className="voice-volume-value">{Math.round(volume * 100)}%</span>
+    </label>
   );
 }
 

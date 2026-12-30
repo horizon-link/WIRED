@@ -1,6 +1,7 @@
 //! Voice channels: settings, the commands the UI calls, and the engine that
 //! runs while you're in a channel.
 
+pub mod apps;
 pub mod devices;
 pub mod dsp;
 pub mod engine;
@@ -12,12 +13,13 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use wired_core::{Node, VoiceState};
 
 use crate::{AppState, Res};
+use apps::{App, Sharing};
 use dsp::{Cleanup, HAS_ECHO_CANCELLATION};
-use engine::{Engine, Live, Mode};
+use engine::{Engine, Live, Mode, usual_volume};
 
 const SETTINGS_FILE: &str = "voice.json";
 
@@ -64,6 +66,10 @@ pub struct Voice {
     path: PathBuf,
     settings: Mutex<VoiceSettings>,
     engine: Mutex<Option<(Engine, bool)>>,
+    /// The app whose sound you share in the call.
+    sharing: Mutex<Option<Sharing>>,
+    /// Its sound, on the way to the echo cancellation.
+    shared_sound: devices::Queue,
 }
 
 impl Voice {
@@ -77,6 +83,8 @@ impl Voice {
             path,
             settings: Mutex::new(settings),
             engine: Mutex::new(None),
+            sharing: Mutex::new(None),
+            shared_sound: Default::default(),
         }
     }
 
@@ -107,16 +115,29 @@ impl Voice {
         let s = self.settings();
         let app = app.clone();
         // Stop the old one first so the devices are free.
-        self.stop();
-        let engine = Engine::start(mode, s.input, s.output, live, move |levels| {
+        self.stop_engine();
+        let sharing = self.shared_sound.clone();
+        let engine = Engine::start(mode, s.input, s.output, live, sharing, move |levels| {
             let _ = app.emit("wired-voice-levels", levels);
         });
         *self.engine.lock().unwrap() = Some((engine, in_call));
     }
 
-    pub fn stop(&self) {
+    fn stop_engine(&self) {
         let old = self.engine.lock().unwrap().take();
         drop(old);
+    }
+
+    /// Ends the call here: your mic, everyone's sound, and what you share.
+    pub fn stop(&self) {
+        self.stop_sharing();
+        self.stop_engine();
+    }
+
+    fn stop_sharing(&self) {
+        let old = self.sharing.lock().unwrap().take();
+        drop(old);
+        self.shared_sound.lock().unwrap().clear();
     }
 
     fn in_call(&self) -> bool {
@@ -168,6 +189,51 @@ pub async fn voice_set(state: State<'_, AppState>, muted: bool, deafened: bool) 
         l.deafened = now.deafened;
     });
     Ok(now)
+}
+
+/// The apps that are playing something, to pick one to share.
+#[tauri::command]
+pub async fn voice_apps() -> Res<Vec<App>> {
+    tauri::async_runtime::spawn_blocking(apps::list)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Shares an app's sound with everyone in the call, or stops with none.
+#[tauri::command]
+pub async fn voice_share(app: AppHandle, app_to_share: Option<App>) -> Res<VoiceState> {
+    let state = app.state::<AppState>();
+    let node = crate::node(&state).await;
+    let Some(wanted) = app_to_share else {
+        node.voice_share(None).map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking({
+            let app = app.clone();
+            move || app.state::<AppState>().voice.stop_sharing()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(node.voice_state());
+    };
+    node.voice_share(Some(&wanted.name))
+        .map_err(|e| e.to_string())?;
+    let started = tauri::async_runtime::spawn_blocking({
+        let (app, node) = (app.clone(), node.clone());
+        move || {
+            let voice = &app.state::<AppState>().voice;
+            voice.stop_sharing();
+            let sharing = Sharing::start(node, wanted, voice.shared_sound.clone())?;
+            *voice.sharing.lock().unwrap() = Some(sharing);
+            anyhow::Ok(())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Err(e) = started {
+        let _ = node.voice_share(None);
+        return Err(e.to_string());
+    }
+    Ok(node.voice_state())
 }
 
 #[tauri::command]
@@ -229,7 +295,7 @@ pub async fn voice_set_volume(state: State<'_, AppState>, member: String, volume
     let volume = volume.clamp(0.0, 2.0);
     let volumes = {
         let mut s = voice.settings.lock().unwrap();
-        if (volume - 1.0).abs() < 0.01 {
+        if (volume - usual_volume(&member)).abs() < 0.01 {
             s.volumes.remove(&member);
         } else {
             s.volumes.insert(member, volume);

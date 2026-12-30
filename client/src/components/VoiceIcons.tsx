@@ -25,12 +25,13 @@ function Svg({ size = 16, children }: IconProps & { children: ReactNode }) {
   );
 }
 
-export function SpeakerIcon(props: IconProps) {
+export function SpeakerIcon({ off, ...props }: IconProps & { off?: boolean }) {
   return (
     <Svg {...props}>
       <path d="M2.5 6h2.5l3.5-3v10L5 10H2.5z" />
       <path d="M11 5.5a3.5 3.5 0 0 1 0 5" />
       <path d="M12.8 3.6a6 6 0 0 1 0 8.8" />
+      {off && <path d="M2 2l12 12" />}
     </Svg>
   );
 }
@@ -52,6 +53,17 @@ export function HeadphonesIcon({ off, ...props }: IconProps & { off?: boolean })
       <path d="M2.5 11V8.5a5.5 5.5 0 0 1 11 0V11" />
       <rect x="2" y="9.5" width="3" height="4.5" rx="1" />
       <rect x="11" y="9.5" width="3" height="4.5" rx="1" />
+      {off && <path d="M2 2l12 12" />}
+    </Svg>
+  );
+}
+
+export function MusicIcon({ off, ...props }: IconProps & { off?: boolean }) {
+  return (
+    <Svg {...props}>
+      <path d="M6 12V3.5l7-1.5v8.5" />
+      <circle cx="4.25" cy="12" r="1.75" />
+      <circle cx="11.25" cy="10.5" r="1.75" />
       {off && <path d="M2 2l12 12" />}
     </Svg>
   );

@@ -21,7 +21,7 @@ use super::{
     devices::{self, Queue},
     dsp::{
         BLOCK, Cleaner, Cleanup, Encoder, Jitter, PACKET, VoiceActivity, level_db, mix_into,
-        soft_clip, unpack,
+        mix_voice_into, soft_clip, to_mono, unpack,
     },
 };
 
@@ -45,6 +45,20 @@ pub struct Live {
     pub muted_people: HashSet<String>,
     pub muted: bool,
     pub deafened: bool,
+}
+
+/// The id a friend's shared app goes by, next to their own: it has its own
+/// volume and mute.
+pub fn shared_id(member: &str) -> String {
+    format!("{SHARED}{member}")
+}
+
+const SHARED: &str = "shared:";
+
+/// How loud someone is until you change it. A shared app starts quieter, so
+/// people can still talk over it.
+pub fn usual_volume(id: &str) -> f32 {
+    if id.starts_with(SHARED) { 0.5 } else { 1.0 }
 }
 
 /// Sent to the UI about 10 times a second.
@@ -79,6 +93,7 @@ impl Engine {
         input: Option<String>,
         output: Option<String>,
         live: Live,
+        sharing: Queue,
         on_levels: impl Fn(Levels) + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
@@ -87,7 +102,7 @@ impl Engine {
             let (stop, live) = (stop.clone(), live.clone());
             std::thread::Builder::new()
                 .name("wired-voice".into())
-                .spawn(move || run(mode, input, output, live, stop, on_levels))
+                .spawn(move || run(mode, input, output, live, sharing, stop, on_levels))
                 .ok()
         };
         Self { stop, live, thread }
@@ -109,11 +124,52 @@ impl Drop for Engine {
     }
 }
 
-/// Keep at most this much audio waiting for the speakers (60 ms); more means
-/// the clocks drifted and we'd slowly add delay.
-const MAX_PLAYBACK_QUEUE: usize = BLOCK * 6;
+/// How much audio may wait for the speakers. More means the clocks drifted and
+/// we'd slowly add delay. Less than what the device takes at once leaves gaps,
+/// and that differs a lot (Bluetooth takes much more), so it's learned: every
+/// time the speakers run dry, a little more may wait.
+struct Cushion {
+    blocks: usize,
+    /// Blocks played since the last time they ran dry.
+    calm: u32,
+    dry: u32,
+}
+
+impl Cushion {
+    /// 60 ms.
+    const LEAST: usize = 6;
+    /// 250 ms.
+    const MOST: usize = 25;
+    /// After 30 s without gaps, try with 10 ms less.
+    const CALM: u32 = 3000;
+
+    fn new() -> Self {
+        Self {
+            blocks: Self::LEAST,
+            calm: 0,
+            dry: 0,
+        }
+    }
+
+    /// Call once per block with how often they ran dry so far. Returns the
+    /// most samples that may wait.
+    fn update(&mut self, dry: u32) -> usize {
+        self.calm += 1;
+        if dry != self.dry {
+            self.dry = dry;
+            self.calm = 0;
+            self.blocks = (self.blocks + 1).min(Self::MOST);
+        } else if self.calm >= Self::CALM {
+            self.calm = 0;
+            self.blocks = (self.blocks - 1).max(Self::LEAST);
+        }
+        self.blocks * BLOCK * 2
+    }
+}
 
 struct Friend {
+    /// This is an app they share, in stereo.
+    shared: bool,
     jitter: Jitter,
     /// The 20 ms decoded last, played as two 10 ms halves.
     decoded: Vec<f32>,
@@ -125,11 +181,14 @@ fn run(
     input: Option<String>,
     output: Option<String>,
     live: Arc<Mutex<Live>>,
+    sharing: Queue,
     stop: Arc<AtomicBool>,
     on_levels: impl Fn(Levels),
 ) {
     let mic: Queue = Default::default();
     let speakers: Queue = Default::default();
+    let dry: devices::RanDry = Default::default();
+    let mut cushion = Cushion::new();
     let mut problem = None;
 
     let _mic_stream = match devices::open_input(input.as_deref(), mic.clone()) {
@@ -139,13 +198,14 @@ fn run(
             None
         }
     };
-    let _speaker_stream = match devices::open_output(output.as_deref(), speakers.clone()) {
-        Ok((s, _)) => Some(s),
-        Err(e) => {
-            problem.get_or_insert(e.to_string());
-            None
-        }
-    };
+    let _speaker_stream =
+        match devices::open_output(output.as_deref(), speakers.clone(), dry.clone()) {
+            Ok((s, _)) => Some(s),
+            Err(e) => {
+                problem.get_or_insert(e.to_string());
+                None
+            }
+        };
     let have_mic = _mic_stream.is_some();
 
     let mut settings = live
@@ -175,7 +235,9 @@ fn run(
     let mut previous: Option<Vec<u8>> = None;
     let mut last_speech: Option<f32> = None;
     let mut half = 0usize;
-    let mut play = vec![0.0f32; BLOCK];
+    // Stereo, and the same in mono for the echo cancellation.
+    let mut play = vec![0.0f32; BLOCK * 2];
+    let mut played = vec![0.0f32; BLOCK];
     let mut last_levels = Instant::now();
     let mut level_peak = -100.0f32;
     let mut talking_seen = false;
@@ -242,13 +304,21 @@ fn run(
                         let Some((seq, opus)) = unpack(&p.data) else {
                             continue;
                         };
-                        let friend = match friends.get_mut(&p.from) {
+                        let id = if p.shared { shared_id(&p.from) } else { p.from };
+                        let friend = match friends.get_mut(&id) {
                             Some(f) => f,
                             None => {
-                                let Ok(jitter) = Jitter::new() else { continue };
-                                friends.entry(p.from.clone()).or_insert(Friend {
+                                let jitter = if p.shared {
+                                    Jitter::shared()
+                                } else {
+                                    Jitter::new()
+                                };
+                                let Ok(jitter) = jitter else { continue };
+                                let channels = if p.shared { 2 } else { 1 };
+                                friends.entry(id).or_insert(Friend {
+                                    shared: p.shared,
                                     jitter,
-                                    decoded: vec![0.0; PACKET],
+                                    decoded: vec![0.0; PACKET * channels],
                                     has_audio: false,
                                 })
                             }
@@ -269,17 +339,31 @@ fn run(
                 friend.has_audio = friend.jitter.pull(&mut friend.decoded);
             }
             if friend.has_audio && !settings.deafened && !settings.muted_people.contains(id) {
-                let volume = settings.volumes.get(id).copied().unwrap_or(1.0);
-                mix_into(
-                    &mut play,
-                    &friend.decoded[half * BLOCK..(half + 1) * BLOCK],
-                    volume,
-                );
+                let volume = settings
+                    .volumes
+                    .get(id)
+                    .copied()
+                    .unwrap_or_else(|| usual_volume(id));
+                if friend.shared {
+                    let part = &friend.decoded[half * BLOCK * 2..(half + 1) * BLOCK * 2];
+                    mix_into(&mut play, part, volume);
+                } else {
+                    let part = &friend.decoded[half * BLOCK..(half + 1) * BLOCK];
+                    mix_voice_into(&mut play, part, volume);
+                }
             }
         }
 
         // 3. Clean your mic, decide if you're talking.
-        cleaner.played(&play);
+        to_mono(&play, &mut played);
+        // The app you share comes out of your speakers too, just not from us.
+        if let Ok(mut q) = sharing.lock() {
+            let n = q.len().min(BLOCK);
+            for (p, s) in played.iter_mut().zip(q.drain(..n)) {
+                *p += s;
+            }
+        }
+        cleaner.played(&played);
         let speech = if from_mic {
             cleaner.capture(&mut block)
         } else {
@@ -295,12 +379,13 @@ fn run(
         talking_seen |= talking;
 
         if hear_yourself {
-            mix_into(&mut play, &block, 1.0);
+            mix_voice_into(&mut play, &block, 1.0);
         }
         soft_clip(&mut play);
+        let most = cushion.update(dry.load(Ordering::Relaxed));
         if let Ok(mut q) = speakers.lock() {
             q.extend(play.iter().copied());
-            let extra = q.len().saturating_sub(MAX_PLAYBACK_QUEUE);
+            let extra = q.len().saturating_sub(most);
             q.drain(..extra);
         }
 
@@ -409,6 +494,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn speakers_that_take_a_lot_at_once_get_no_gaps() {
+        // Takes this many blocks at a time: 20, 60, 100 and 200 ms.
+        for burst in [2, 6, 10, 20] {
+            let mut cushion = Cushion::new();
+            let (mut waiting, mut dry) = (0usize, 0u32);
+            let mut late_gaps = 0;
+            for block in 1..=3000 {
+                let most = cushion.update(dry) / (BLOCK * 2);
+                waiting = (waiting + 1).min(most);
+                if block % burst == 0 {
+                    if waiting < burst {
+                        dry += 1;
+                        late_gaps += u32::from(block > 1000);
+                    }
+                    waiting = waiting.saturating_sub(burst);
+                }
+            }
+            assert_eq!(late_gaps, 0, "{burst} blocks at a time");
+            assert!(cushion.blocks <= burst.max(Cushion::LEAST) + 1);
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn a_voice_goes_from_one_computer_to_the_other() {
@@ -439,6 +547,7 @@ mod tests {
             Some(std::env::var("A_MIC").unwrap()),
             Some(std::env::var("A_OUT").unwrap()),
             live(),
+            Default::default(),
             |_| {},
         );
         let _eb = Engine::start(
@@ -446,6 +555,7 @@ mod tests {
             Some(std::env::var("B_MIC").unwrap()),
             Some(std::env::var("B_OUT").unwrap()),
             live(),
+            Default::default(),
             move |l| log.lock().unwrap().push(l),
         );
         // Let the streams settle, then "talk" into A's mic and record B's speakers.
@@ -486,5 +596,79 @@ mod tests {
             .count();
         println!("b saw a speaking in {speaking} of {} updates", levels.len());
         assert!(speaking > 5);
+    }
+
+    /// Shares an app from one node and records what the other one plays. Needs
+    /// a sound server playing the program in `APP`, and an output named "ears":
+    /// `APP=tidal-hifi HEARD=/tmp/heard.raw cargo test a_shared_app -- --ignored`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn a_shared_app_plays_on_the_other_computer() {
+        use super::super::apps;
+        let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let a = open(da.path()).await;
+        a.create_group("friends", "ana").unwrap();
+        let invite = a.create_invite(24).await.unwrap();
+        let b = open(db.path()).await;
+        b.join(&invite, "kei").unwrap();
+        until("joined", || b.channels().iter().any(|c| c.voice)).await;
+        let voice = a.channels().into_iter().find(|c| c.voice).unwrap().id;
+        a.voice_join(&voice).unwrap();
+        b.voice_join(&voice).unwrap();
+        until("both in voice", || {
+            a.voice_state().members.len() == 2 && b.voice_state().members.len() == 2
+        })
+        .await;
+        let heard = Arc::new(Mutex::new(Vec::<Levels>::new()));
+        let log = heard.clone();
+        let mut loud = live();
+        loud.volumes.insert(shared_id(a.id()), 1.0);
+        // Nothing to clean: in a test build that's too slow to keep up.
+        loud.speech_check = false;
+        loud.cleanup = Cleanup {
+            echo: false,
+            noise: false,
+            strong: false,
+            auto_volume: false,
+        };
+        let _eb = Engine::start(
+            Mode::Call(b.clone()),
+            None,
+            Some("ears".into()),
+            loud,
+            Default::default(),
+            move |l| log.lock().unwrap().push(l),
+        );
+        let id = std::env::var("APP").unwrap();
+        let found = apps::list().unwrap();
+        // The other node's own output isn't offered.
+        assert!(found.iter().all(|x| !x.id.contains("wired")), "{found:?}");
+        let app = found.into_iter().find(|x| x.id == id).unwrap();
+        a.voice_share(Some(&app.name)).unwrap();
+        let started = Instant::now();
+        let sharing = tokio::task::spawn_blocking({
+            let a = a.clone();
+            move || apps::Sharing::start(a, app, Default::default()).unwrap()
+        })
+        .await
+        .unwrap();
+        let playing = |heard: &Arc<Mutex<Vec<Levels>>>| {
+            let heard = heard.lock().unwrap();
+            let last = heard.last();
+            last.is_some_and(|l| l.speaking.contains(&shared_id(a.id())))
+        };
+        until("b plays it", || playing(&heard)).await;
+        println!("playing after {:?}", started.elapsed());
+        let mut rec = std::process::Command::new("parecord")
+            .args(["-d", "ears.monitor", "--rate=48000", "--channels=2"])
+            .args(["--format=float32le", "--raw"])
+            .arg(std::env::var("HEARD").unwrap())
+            .spawn()
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let _ = rec.kill();
+        let _ = rec.wait();
+        drop(sharing);
+        until("b stops playing it", || !playing(&heard)).await;
     }
 }

@@ -376,6 +376,37 @@ impl Encoder {
     }
 }
 
+/// Encodes the sound of a shared app: music quality, in stereo.
+pub struct SharedEncoder {
+    opus: opus::Encoder,
+    seq: u16,
+    out: Vec<u8>,
+    silence: super::apps::Silence,
+}
+
+impl SharedEncoder {
+    pub fn new() -> anyhow::Result<Self> {
+        let mut opus = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)?;
+        opus.set_bitrate(opus::Bitrate::Bits(160_000))?;
+        opus.set_packet_loss_perc(5)?;
+        Ok(Self {
+            opus,
+            seq: 0,
+            out: vec![0; 1100],
+            silence: Default::default(),
+        })
+    }
+
+    /// Encodes 20 ms. Nothing while it's been silent for a while (paused).
+    pub fn encode(&mut self, samples: &[f32]) -> Option<(u16, Vec<u8>)> {
+        debug_assert_eq!(samples.len(), PACKET * 2);
+        self.seq = self.seq.wrapping_add(1);
+        let n = self.opus.encode_float(samples, &mut self.out).ok()?;
+        let send = self.silence.check(samples);
+        send.then(|| (self.seq, self.out[..n].to_vec()))
+    }
+}
+
 // --- one friend's incoming audio --------------------------------------------------------
 
 /// Holds a friend's packets briefly so they can be played evenly even though
@@ -386,6 +417,9 @@ pub struct Jitter {
     next: Option<u16>,
     /// Packets to collect before starting a stretch of talking.
     depth: usize,
+    /// More than this many waiting is too much delay.
+    most: usize,
+    channels: usize,
     /// Packets that weren't there when needed, in a row.
     missing: u32,
     /// Loudness of the last played 20 ms, for the "speaking" glow.
@@ -394,16 +428,31 @@ pub struct Jitter {
 
 /// Start playing once this many packets (60 ms) are waiting.
 const START_DEPTH: usize = 3;
+const MOST: usize = 8;
+/// Music isn't a conversation: 120 ms, so a bad network doesn't cut it.
+const SHARED_DEPTH: usize = 6;
+const SHARED_MOST: usize = 14;
 /// After this many missing packets in a row, they stopped talking.
 const GIVE_UP: u32 = 10;
 
 impl Jitter {
     pub fn new() -> anyhow::Result<Self> {
+        Self::with(opus::Channels::Mono, START_DEPTH, MOST)
+    }
+
+    /// For the sound of a shared app.
+    pub fn shared() -> anyhow::Result<Self> {
+        Self::with(opus::Channels::Stereo, SHARED_DEPTH, SHARED_MOST)
+    }
+
+    fn with(channels: opus::Channels, depth: usize, most: usize) -> anyhow::Result<Self> {
         Ok(Self {
-            decoder: opus::Decoder::new(RATE, opus::Channels::Mono)?,
+            decoder: opus::Decoder::new(RATE, channels)?,
             packets: BTreeMap::new(),
             next: None,
-            depth: START_DEPTH,
+            depth,
+            most,
+            channels: channels as usize,
             missing: 0,
             level_db: -100.0,
         })
@@ -438,7 +487,7 @@ impl Jitter {
 
     /// The next 20 ms to play, or `None` if they're quiet.
     pub fn pull(&mut self, out: &mut [f32]) -> bool {
-        debug_assert_eq!(out.len(), PACKET);
+        debug_assert_eq!(out.len(), PACKET * self.channels);
         let next = match self.next {
             Some(n) => n,
             None => {
@@ -482,7 +531,7 @@ impl Jitter {
         self.next = Some(next.wrapping_add(1));
         // If too much piled up (their clock runs fast, or a burst arrived),
         // skip ahead so the delay doesn't grow.
-        while self.packets.len() > 8 {
+        while self.packets.len() > self.most {
             if let Some(old) = self.oldest() {
                 self.packets.remove(&old);
                 self.next = self.oldest();
@@ -500,6 +549,21 @@ impl Jitter {
 pub fn mix_into(out: &mut [f32], add: &[f32], volume: f32) {
     for (o, a) in out.iter_mut().zip(add) {
         *o += a * volume;
+    }
+}
+
+/// The same for a stereo output: a voice comes from the middle.
+pub fn mix_voice_into(out: &mut [f32], voice: &[f32], volume: f32) {
+    for (o, v) in out.chunks_exact_mut(2).zip(voice) {
+        o[0] += v * volume;
+        o[1] += v * volume;
+    }
+}
+
+/// Stereo to mono.
+pub fn to_mono(stereo: &[f32], out: &mut [f32]) {
+    for (o, s) in out.iter_mut().zip(stereo.chunks_exact(2)) {
+        *o = (s[0] + s[1]) / 2.0;
     }
 }
 
@@ -738,6 +802,45 @@ mod tests {
         assert!((out.len() as i64 - 48_000).abs() < 3, "{}", out.len());
         let reference = tone(1000.0, 48_000, 1.0);
         assert!(correlation(&out[1000..40_000], &reference[1000..40_000]) > 0.98);
+    }
+
+    #[test]
+    fn shared_sound_keeps_left_and_right_apart() {
+        let (left, right) = (
+            tone(440.0, PACKET * 40, 0.4),
+            tone(1000.0, PACKET * 40, 0.4),
+        );
+        let both: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .flat_map(|(l, r)| [*l, *r])
+            .collect();
+        let mut encoder = SharedEncoder::new().unwrap();
+        let mut jitter = Jitter::shared().unwrap();
+        let mut heard = Vec::new();
+        let mut out = vec![0.0; PACKET * 2];
+        for (i, chunk) in both.chunks(PACKET * 2).enumerate() {
+            let (seq, opus) = encoder.encode(chunk).unwrap();
+            assert!(opus.len() < 1000, "{} bytes", opus.len());
+            // Now and then one gets lost.
+            if i != 20 {
+                jitter.push(seq, &opus);
+            }
+            if jitter.pull(&mut out) {
+                heard.extend_from_slice(&out);
+            }
+        }
+        let side = |n: usize| -> Vec<f32> { heard.iter().skip(n).step_by(2).copied().collect() };
+        let strength = |s: &[f32], hz: f32| {
+            let part = |f: fn(f32) -> f32| -> f32 {
+                let turn = |i: usize| f(TAU * hz * i as f32 / RATE as f32);
+                s.iter().enumerate().map(|(i, x)| x * turn(i)).sum()
+            };
+            part(f32::cos).hypot(part(f32::sin)) * 2.0 / s.len() as f32
+        };
+        let (l, r) = (side(0), side(1));
+        assert!(strength(&l, 440.0) > 0.3 && strength(&l, 1000.0) < 0.03);
+        assert!(strength(&r, 1000.0) > 0.3 && strength(&r, 440.0) < 0.03);
     }
 
     #[test]

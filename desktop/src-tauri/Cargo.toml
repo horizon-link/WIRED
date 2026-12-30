@@ -55,9 +55,14 @@ libc = "0.2"
 # Desktop notifications, and running without swap.
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
+# Recording one app (cpal can only record whole devices).
+pulseaudio = "0.3.2"
 zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
+# Recording one app (cpal can only record whole devices).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading", "Win32_System_Variant"] }
+windows-core = "0.62"
 # Desktop notifications.
 tauri-winrt-notification = "0.8"
 # A plain Windows message box when WIRED can't open its window, and no crash

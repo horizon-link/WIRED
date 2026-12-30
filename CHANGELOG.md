@@ -5,6 +5,14 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+### Added
+
+- Share an app's sound in a call, like music from TIDAL or Spotify. It joins as its own tile, where everyone can mute it or change its volume just for themselves. On Windows it needs Windows 10 version 2004 or later.
+
+### Changed
+
+- Calls play in stereo, and a busy computer or Bluetooth headphones cause fewer gaps in the sound.
+
 ## [0.16.0] - 2026-12-29
 
 ### Added

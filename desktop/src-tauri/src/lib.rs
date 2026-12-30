@@ -561,6 +561,8 @@ pub fn run() {
             voice::voice_leave,
             voice::voice_set,
             voice::voice_state,
+            voice::voice_apps,
+            voice::voice_share,
             voice::voice_devices,
             voice::voice_settings,
             voice::set_voice_settings,

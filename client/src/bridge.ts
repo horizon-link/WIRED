@@ -13,6 +13,7 @@ import type {
   Storage,
   Status,
   UpdateInfo,
+  SoundApp,
   VoiceLevels,
   VoiceSettings,
   VoiceSettingsView,
@@ -125,6 +126,10 @@ export interface Bridge {
   /** Deafened also mutes you. */
   voiceSet(muted: boolean, deafened: boolean): Promise<VoiceState>;
   voiceState(): Promise<VoiceState>;
+  /** Apps that are playing something. */
+  voiceApps(): Promise<SoundApp[]>;
+  /** Shares an app's sound with the call, or stops with null. */
+  voiceShare(app: SoundApp | null): Promise<VoiceState>;
   voiceDevices(): Promise<DeviceList>;
   voiceSettings(): Promise<VoiceSettingsView>;
   setVoiceSettings(settings: VoiceSettings): Promise<void>;
@@ -236,6 +241,8 @@ async function tauriBridge(): Promise<Bridge> {
     voiceLeave: () => invoke("voice_leave"),
     voiceSet: (muted, deafened) => invoke("voice_set", { muted, deafened }),
     voiceState: () => invoke("voice_state"),
+    voiceApps: () => invoke("voice_apps"),
+    voiceShare: (app) => invoke("voice_share", { appToShare: app }),
     voiceDevices: () => invoke("voice_devices"),
     voiceSettings: () => invoke("voice_settings"),
     setVoiceSettings: (settings) => invoke("set_voice_settings", { settings }),

@@ -34,6 +34,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - Connections are encrypted end to end and get through home routers on their own
 - Send files of any size, with previews for pictures, videos, code and text. Big files resume if the connection drops
 - Voice channels: join, talk, leave. Echo cancellation, and noise suppression with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)
+- Share an app's sound in a call, with its own volume and mute for each listener
 - Make it yours: six themes including a Windows XP style and your own color, and IRC, column or grouped messages
 
 ![WIRED](docs/chat.png)

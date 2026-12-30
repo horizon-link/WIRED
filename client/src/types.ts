@@ -160,7 +160,20 @@ export interface VoiceMember {
   muted: boolean;
   deafened: boolean;
   me: boolean;
+  /** The app whose sound they share, if any. */
+  sharing?: string | null;
 }
+
+/** An app that's playing something and can be shared in a call. */
+export interface SoundApp {
+  id: string;
+  name: string;
+}
+
+/** What a shared app's volume and mute are saved under, next to the person's own. */
+export const sharedId = (member: string) => `shared:${member}`;
+/** A shared app starts quieter, so people can still talk over it. */
+export const SHARED_VOLUME = 0.5;
 
 export interface VoiceState {
   /** The voice channel you're in, if any. */
