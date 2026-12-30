@@ -528,10 +528,6 @@
 
 .audio-player input[type="range"] {
   width: 100%;
-  padding: 0;
-  border: none;
-  background: none;
-  accent-color: var(--signal);
 }
 
 .audio-time {

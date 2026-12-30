@@ -554,7 +554,7 @@ pub fn mix_into(out: &mut [f32], add: &[f32], volume: f32) {
 
 /// The same for a stereo output: a voice comes from the middle.
 pub fn mix_voice_into(out: &mut [f32], voice: &[f32], volume: f32) {
-    for (o, v) in out.chunks_exact_mut(2).zip(voice) {
+    for (o, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(voice) {
         o[0] += v * volume;
         o[1] += v * volume;
     }
@@ -562,7 +562,7 @@ pub fn mix_voice_into(out: &mut [f32], voice: &[f32], volume: f32) {
 
 /// Stereo to mono.
 pub fn to_mono(stereo: &[f32], out: &mut [f32]) {
-    for (o, s) in out.iter_mut().zip(stereo.chunks_exact(2)) {
+    for (o, s) in out.iter_mut().zip(stereo.as_chunks::<2>().0) {
         *o = (s[0] + s[1]) / 2.0;
     }
 }

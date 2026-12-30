@@ -97,7 +97,13 @@ impl Sharing {
                     let in_call = || node.voice_state().channel.is_some();
                     follow(&id, &stop, in_call, ready, |samples| {
                         if let Ok(mut q) = heard.lock() {
-                            q.extend(samples.chunks_exact(2).map(|s| (s[0] + s[1]) / 2.0));
+                            q.extend(
+                                samples
+                                    .as_chunks::<2>()
+                                    .0
+                                    .iter()
+                                    .map(|s| (s[0] + s[1]) / 2.0),
+                            );
                             let extra = q.len().saturating_sub(PACKET * 5);
                             q.drain(..extra);
                         }

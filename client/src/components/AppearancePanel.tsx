@@ -11,6 +11,7 @@ import {
   type ThemeId,
 } from "../lib/appearance";
 import { ColorWheel } from "./ColorWheel";
+import { Slider } from "./Slider";
 
 /** Colors for the little previews on each theme button. */
 const SAMPLES: Record<Exclude<ThemeId, "custom">, [panel: string, void_: string, signal: string]> = {
@@ -154,8 +155,7 @@ export function AppearancePanel({ bridge }: { bridge: Bridge }) {
           <div className="choice">
             <span id="look-fade">Fade</span>
             <span className="fade-row">
-              <input
-                type="range"
+              <Slider
                 min={0}
                 max={95}
                 value={look.fade}

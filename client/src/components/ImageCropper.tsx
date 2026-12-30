@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type WheelEvent } from "react";
 import type { Crop } from "../lib/avatar";
+import { Slider } from "./Slider";
 
 /** How far in you can zoom, past the size where the picture just fills the circle. */
 const MAX_ZOOM = 10;
@@ -215,8 +216,7 @@ export function ImageCropper({
       <div className="crop-controls">
         <label className="crop-zoom">
           <span>Zoom</span>
-          <input
-            type="range"
+          <Slider
             min={1}
             max={MAX_ZOOM}
             step={0.01}

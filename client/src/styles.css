@@ -96,13 +96,52 @@ textarea {
   width: 100%;
 }
 
-/* Sliders draw their own track: the box around text fields would push the
-   knob past the ends of the bar. */
+/* Sliders: the window engines each draw them differently, some with the knob
+   past the end of the bar. Here it stays inside, and the bar is filled up to
+   its middle. --at comes from Slider.tsx, from 0 to 1. */
 input[type="range"] {
+  --knob: 14px;
+  --bar: 4px;
+  --filled: calc(var(--knob) / 2 + var(--at, 0) * (100% - var(--knob)));
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 0;
+  height: var(--knob);
+  margin: 0;
   padding: 0;
   border: none;
+  background: linear-gradient(
+      to right,
+      var(--signal) var(--filled),
+      color-mix(in srgb, var(--dim) 45%, transparent) var(--filled)
+    )
+    center / 100% var(--bar) no-repeat;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: var(--knob);
   background: none;
-  accent-color: var(--signal);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--knob);
+  height: var(--knob);
+  border: none;
+  border-radius: 50%;
+  background: var(--phosphor);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+input[type="range"]:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 input:focus,

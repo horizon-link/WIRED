@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Slider } from "./Slider";
 
 function clock(seconds: number): string {
   if (!Number.isFinite(seconds)) return "0:00";
@@ -62,8 +63,7 @@ export function AudioPlayer({ src, onError }: { src: string; onError: () => void
           {playing ? <path d="M4 3h3v10H4zM9 3h3v10H9z" /> : <path d="M5 3l8 5-8 5z" />}
         </svg>
       </button>
-      <input
-        type="range"
+      <Slider
         className="audio-seek"
         aria-label="Position"
         min={0}
@@ -98,8 +98,7 @@ export function AudioPlayer({ src, onError }: { src: string; onError: () => void
           )}
         </svg>
       </button>
-      <input
-        type="range"
+      <Slider
         className="audio-volume"
         aria-label="Volume"
         min={0}

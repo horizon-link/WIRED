@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Bridge } from "../bridge";
 import type { DeviceList, VoiceLevels, VoiceSettingsView } from "../types";
+import { Slider } from "./Slider";
 
 /** The meter and the threshold slider share this scale, in dBFS. */
 const MIN_DB = -70;
@@ -109,9 +110,8 @@ export function VoicePanel({ bridge, inCall }: { bridge: Bridge; inCall: boolean
             {threshold !== undefined && <span className="meter-mark" style={{ left: `${pct(threshold)}%` }} />}
           </div>
           {!automatic && (
-            <input
+            <Slider
               className="vad-slider"
-              type="range"
               aria-label="Threshold"
               min={MIN_DB}
               max={MAX_DB}

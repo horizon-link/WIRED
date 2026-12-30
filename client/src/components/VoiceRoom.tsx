@@ -8,6 +8,7 @@ import { Wires } from "./Wires";
 import { useOpenPerson } from "../lib/context";
 import { MutedForMe } from "./PersonCard";
 import { Face } from "./Avatar";
+import { Slider } from "./Slider";
 
 interface Props {
   bridge: Bridge;
@@ -230,8 +231,7 @@ function Volume({
   return (
     <label className="voice-volume">
       <span className="sr-only">Volume for {label}</span>
-      <input
-        type="range"
+      <Slider
         min={0}
         max={200}
         step={5}

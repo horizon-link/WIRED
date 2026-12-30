@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { hexToHsv, hsvToHex, type Hsv } from "../lib/appearance";
+import { Slider } from "./Slider";
 
 const SIZE = 168;
 
@@ -99,8 +100,7 @@ export function ColorWheel({ value, onChange }: { value: string; onChange: (hex:
       <div className="color-controls">
         <label>
           Brightness
-          <input
-            type="range"
+          <Slider
             min={20}
             max={100}
             value={Math.round(hsv.v * 100)}

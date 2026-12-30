@@ -3,6 +3,7 @@ import { avatarHue } from "../lib/appearance";
 import type { Member } from "../types";
 import { MicIcon } from "./VoiceIcons";
 import { Face } from "./Avatar";
+import { Slider } from "./Slider";
 
 interface Props {
   member: Member;
@@ -98,8 +99,7 @@ export function PersonCard({ member, anchor, volume, mutedForMe, canGrant, onVol
           </label>
           <label className="person-volume">
             <span>Volume</span>
-            <input
-              type="range"
+            <Slider
               min={0}
               max={200}
               step={5}

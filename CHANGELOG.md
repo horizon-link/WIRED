@@ -13,6 +13,10 @@ What changed in each version of WIRED. Versions follow
 
 - Calls play in stereo, and a busy computer or Bluetooth headphones cause fewer gaps in the sound.
 
+### Fixed
+
+- The circle on sliders stays inside the bar.
+
 ## [0.16.0] - 2026-12-29
 
 ### Added
