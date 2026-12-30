@@ -5,6 +5,8 @@ What changed in each version of WIRED. Versions follow
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-30
+
 ### Added
 
 - While you watch a screen, its corner shows the size, the frames per second, and whether your graphics card (GPU) or processor (CPU) plays it.
