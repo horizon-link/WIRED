@@ -864,9 +864,14 @@ button.voice-avatar {
 
 .screen-name {
   left: 12px;
-  max-width: 40%;
+  max-width: 50%;
   overflow: hidden;
   white-space: nowrap;
+}
+
+.screen-stats {
+  color: #a9b6b8;
+  font-variant-numeric: tabular-nums;
 }
 
 .screen-controls {

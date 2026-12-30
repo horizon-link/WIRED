@@ -28,6 +28,7 @@ getrandom = "0.3"
 # Sharing the screen: capturing it, and compressing it on the graphics card or,
 # with openh264, on the processor. Its versions move fast, so it's pinned.
 moq-net = "=0.22.6"
+hang = "0.22.7"
 moq-video = { version = "=0.22.11", features = ["capture", "openh264", "pipewire"] }
 ndarray = "0.17"
 # Decoding a shared screen when the window can't (moq-video uses it too).

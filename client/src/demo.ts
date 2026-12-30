@@ -573,7 +573,7 @@ export function demoBridge(preset: string | null): Bridge {
     screenStatus: async () => ({ viewers: 2, by: "GPU", width: 1920, height: 1080, fps: 60 }),
     onScreenEnded: async () => () => undefined,
     screenShown: async () => undefined,
-    screenWatch: async (_member, _decoded, frames) => {
+    screenWatch: async (_member, _decode, frames) => {
       stopDemoScreen?.();
       stopDemoScreen = demoScreen(frames);
     },

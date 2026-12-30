@@ -23,8 +23,23 @@ interface Props {
 
 /** More than this waiting to be decoded: skip to the next full picture. */
 const TOO_MANY = 20;
-/** This many went in and nothing came out: the decoder doesn't work. */
-const NOTHING_BACK = 45;
+/** Nothing came out this long (ms) after the first one went in: it doesn't work. */
+const NOTHING_AFTER = 3000;
+
+/** Who decodes the video, and with what. */
+interface Way {
+  /** The app, instead of this window. */
+  app?: true;
+  by: "GPU" | "CPU";
+}
+
+/**
+ * The first one that works. WebView2 says whether it can use the graphics card.
+ * WebKitGTK says yes even without one, so there the app tries it.
+ */
+const WAYS: Way[] = navigator.userAgent.includes("Chrome/")
+  ? [{ by: "GPU" }, { by: "CPU" }, { app: true, by: "CPU" }]
+  : [{ app: true, by: "GPU" }, { by: "CPU" }, { app: true, by: "CPU" }];
 
 /** A friend's shared screen. Stays open, small, while you're in another channel. */
 export function ScreenView(props: Props) {
@@ -37,6 +52,8 @@ export function ScreenView(props: Props) {
   const [problem, setProblem] = useState<string | null>(null);
   const [full, setFull] = useState(false);
   const [idle, setIdle] = useState(false);
+  /** What's playing, like "1920×1080, 60 FPS, GPU". */
+  const [facts, setFacts] = useState("");
 
   useEffect(() => {
     let open = true;
@@ -45,11 +62,11 @@ export function ScreenView(props: Props) {
     let waiting = true;
     let failures = 0;
     let shown = 0;
-    let given = 0;
     let handled = 0;
-    // Once the window can't decode it, the app does.
-    let byApp = typeof VideoDecoder === "undefined";
+    let counted = 0;
+    let way = 0;
     let round = 0;
+    let nothing: ReturnType<typeof setTimeout> | undefined;
 
     const drop = () => {
       if (decoder && decoder.state !== "closed") decoder.close();
@@ -59,18 +76,32 @@ export function ScreenView(props: Props) {
     const start = () => {
       // What still comes from before doesn't count, its end neither.
       const now = ++round;
+      const { app, by } = WAYS[way];
       const receiveNow = (message: ArrayBuffer) => {
         if (open && now === round) receive(message);
       };
-      bridge.screenWatch(member, byApp, receiveNow).catch((e) => open && now === round && setProblem(errorText(e)));
+      bridge
+        .screenWatch(member, app ? (by === "GPU" ? "gpu" : "cpu") : null, receiveNow)
+        .catch((e) => open && now === round && setProblem(errorText(e)));
     };
-    const failed = () => {
+    const next = () => {
       drop();
-      failures += 1;
-      if (!open || byApp || (shown > 0 && failures < 3)) return;
-      byApp = true;
-      shown = 0;
+      clearTimeout(nothing);
+      nothing = undefined;
+      if (way + 1 >= WAYS.length) {
+        setProblem("This computer can't play the video.");
+        return;
+      }
+      way += 1;
+      failures = shown = handled = 0;
       start();
+    };
+    const failed = (e?: unknown) => {
+      if (!open) return;
+      console.warn("Couldn't decode the video:", e);
+      failures += 1;
+      if (shown > 0 && failures < 3) drop();
+      else next();
     };
     const show = (frame: VideoFrame) => {
       const el = canvas.current;
@@ -81,7 +112,9 @@ export function ScreenView(props: Props) {
         }
         el.getContext("2d")?.drawImage(frame, 0, 0, el.width, el.height);
         shown += 1;
+        counted += 1;
         if (shown === 1) {
+          clearTimeout(nothing);
           setPlaying(true);
           setProblem(null);
         }
@@ -91,6 +124,10 @@ export function ScreenView(props: Props) {
     };
 
     const receive = (message: ArrayBuffer) => {
+      if (message.byteLength === 1) {
+        next();
+        return;
+      }
       const frame = parseFrame(message);
       if (!frame) {
         close.current();
@@ -120,8 +157,10 @@ export function ScreenView(props: Props) {
           if (!decoder || now !== codec) {
             drop();
             codec = now;
-            decoder = new VideoDecoder({ output: show, error: failed });
-            decoder.configure({ codec, optimizeForLatency: true });
+            const made: VideoDecoder = new VideoDecoder({ output: show, error: (e) => decoder === made && failed(e) });
+            decoder = made;
+            const hardwareAcceleration = WAYS[way].by === "GPU" ? "prefer-hardware" : "no-preference";
+            decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration });
           }
           waiting = false;
         }
@@ -130,22 +169,28 @@ export function ScreenView(props: Props) {
           waiting = true;
           return;
         }
-        given += 1;
-        if (shown === 0 && given > NOTHING_BACK) {
-          failed();
-          return;
-        }
+        if (shown === 0) nothing ??= setTimeout(() => failed("nothing came out"), NOTHING_AFTER);
         decoder.decode(
           new EncodedVideoChunk({ type: frame.key ? "key" : "delta", timestamp: frame.at, data: frame.data }),
         );
-      } catch {
-        failed();
+      } catch (e) {
+        failed(e);
       }
     };
 
     start();
+    const count = setInterval(() => {
+      const el = canvas.current;
+      if (!el || !shown) return;
+      // Nothing is sent while nothing moves.
+      const rate = counted > 0 ? `, ${counted} FPS` : "";
+      counted = 0;
+      setFacts(`${el.width}×${el.height}${rate}, ${WAYS[way].by}`);
+    }, 1000);
     return () => {
       open = false;
+      clearInterval(count);
+      clearTimeout(nothing);
       drop();
       bridge.screenUnwatch(member).catch(() => undefined);
     };
@@ -220,7 +265,10 @@ export function ScreenView(props: Props) {
           {problem}
         </p>
       )}
-      <span className="screen-name">{name}</span>
+      <span className="screen-name">
+        {name}
+        {facts && <span className="screen-stats">{facts}</span>}
+      </span>
       <div className="screen-controls">
         {sound && (
           <>

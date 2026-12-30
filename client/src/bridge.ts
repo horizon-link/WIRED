@@ -146,9 +146,10 @@ export interface Bridge {
   onScreenEnded(handler: (why: string | null) => void): Promise<() => void>;
   /**
    * Watches someone's screen. Each message is a compressed picture, or with
-   * `decoded`, one that's ready to show.
+   * `decode`, one that's ready to show, decoded by the app on the graphics card
+   * or the processor. A message of 1 byte: that doesn't work on this computer.
    */
-  screenWatch(member: string, decoded: boolean, frames: (message: ArrayBuffer) => void): Promise<void>;
+  screenWatch(member: string, decode: "gpu" | "cpu" | null, frames: (message: ArrayBuffer) => void): Promise<void>;
   /** How many decoded pictures were shown, so no more pile up. */
   screenShown(count: number): Promise<void>;
   screenUnwatch(member: string): Promise<void>;
@@ -271,10 +272,10 @@ async function tauriBridge(): Promise<Bridge> {
     screenStop: () => invoke("screen_stop"),
     screenStatus: () => invoke("screen_status"),
     onScreenEnded: (handler) => listen<string | null>("wired-screen-ended", (e) => handler(e.payload)),
-    screenWatch: (member, decoded, handler) => {
+    screenWatch: (member, decode, handler) => {
       const frames = new Pipe<ArrayBuffer>();
       frames.onmessage = handler;
-      return invoke("screen_watch", { member, decoded, frames });
+      return invoke("screen_watch", { member, decode, frames });
     },
     screenShown: (count) => invoke("screen_shown", { count }),
     screenUnwatch: (member) => invoke("screen_unwatch", { member }),

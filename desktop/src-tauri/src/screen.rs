@@ -16,7 +16,7 @@ use std::{
 
 use moq_net::{Timestamp, bandwidth::Rate};
 use moq_video::{
-    Frame, FrameRate, Size, Surface, capture,
+    Frame, FrameRate, Size, Surface, capture, decode,
     encode::{Backend, Config, Encoder},
 };
 use serde::{Deserialize, Serialize};
@@ -619,33 +619,48 @@ pub async fn screen_status(state: State<'_, AppState>) -> Res<Option<Status>> {
     Ok(sharing.as_ref().map(|s| s.status.lock().unwrap().clone()))
 }
 
+/// What decodes a shared screen here, instead of the window.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DecodeBy {
+    Gpu,
+    Cpu,
+}
+
 /// Starts watching someone's screen. Each message starts with what it is (1 byte)
 /// and when it was captured (8 bytes, little endian, in microseconds):
 ///
 /// - 0 and 1: a compressed picture (H.264). A decoder can start at a 1.
-/// - 2: a picture to show, with `decoded`: width and height (4 bytes each), then
+/// - 2: a picture to show, with `decode`: width and height (4 bytes each), then
 ///   its pixels as I420.
 ///
-/// An empty one means it's over.
-///
-/// The window decodes it best, often on the graphics card. But on Linux that
-/// takes a GStreamer plugin that works, which can't be counted on, so it can ask
-/// for pictures that are `decoded` already.
+/// An empty one means it's over. A single byte means `decode` doesn't work here,
+/// so the window has to ask for something else.
 #[tauri::command]
 pub async fn screen_watch(
     state: State<'_, AppState>,
     member: String,
-    decoded: bool,
+    decode: Option<DecodeBy>,
     frames: Channel<InvokeResponseBody>,
 ) -> Res<()> {
     let node = crate::node(&state).await;
     let mut incoming = node.watch(&member).map_err(|e| e.to_string())?;
-    if decoded {
+    if let Some(by) = decode {
         state.screen.shown.store(0, Ordering::Relaxed);
         let shown = state.screen.shown.clone();
         std::thread::Builder::new()
             .name("wired-screen-view".into())
-            .spawn(move || decode(incoming, &shown, frames))
+            .spawn(move || {
+                prepare_thread();
+                let last = match play(incoming, by, &shown, &frames) {
+                    Ok(()) => Vec::new(),
+                    Err(e) => {
+                        eprintln!("screen: the {by:?} can't decode it: {e:#}");
+                        vec![0]
+                    }
+                };
+                let _ = frames.send(InvokeResponseBody::Raw(last));
+            })
             .map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -672,60 +687,157 @@ pub fn screen_shown(state: State<'_, AppState>, count: u32) {
 
 /// Pictures the window may have waiting. More only adds delay.
 const WAITING: u32 = 3;
+/// Nothing came out this long after the first one went in: it doesn't work.
+const NOTHING_AFTER: Duration = Duration::from_millis(1500);
+/// This many errors in a row, too.
+const ERRORS: u32 = 3;
 
-fn decode(
+/// Decodes and hands over pictures until the share ends. Fails when this way of
+/// decoding doesn't work.
+fn play(
     mut incoming: tokio::sync::mpsc::Receiver<wired_core::screen::VideoFrame>,
+    by: DecodeBy,
     shown: &AtomicU32,
-    frames: Channel<InvokeResponseBody>,
-) {
-    eprintln!("screen: the window can't decode it, so WIRED does");
-    let mut decoder = None;
-    let (mut got, mut sent) = (0u32, 0u32);
-    while let Some(frame) = incoming.blocking_recv() {
-        if frame.key && decoder.is_none() {
-            decoder = openh264::decoder::Decoder::new().ok();
+    frames: &Channel<InvokeResponseBody>,
+) -> anyhow::Result<()> {
+    let mut decoder: Option<Decoder> = None;
+    let mut began: Option<Instant> = None;
+    let (mut got, mut sent, mut errors) = (0u32, 0u32, 0u32);
+    let mut closed = false;
+    while !closed {
+        let next = tauri::async_runtime::block_on(async {
+            tokio::time::timeout(Duration::from_millis(200), incoming.recv()).await
+        });
+        if got == 0 && began.is_some_and(|t| t.elapsed() > NOTHING_AFTER) {
+            anyhow::bail!("nothing came out");
+        }
+        let frame = match next {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            Err(_) => continue,
+        };
+        if decoder.is_none() && frame.key {
+            let new = Decoder::new(by, &frame.data)?;
+            if began.is_none() {
+                eprintln!("screen: decoded by {}", new.name());
+            }
+            decoder = Some(new);
         }
         let Some(d) = &mut decoder else { continue };
-        let picture = match d.decode(&frame.data) {
-            Ok(Some(picture)) => picture,
-            Ok(None) => continue,
-            Err(e) => {
-                eprintln!("screen: couldn't decode a picture: {e}");
-                // Go on from the next full one.
-                decoder = None;
-                continue;
+        began.get_or_insert_with(Instant::now);
+        let result = d.decode(&frame, &mut |at, size, planes| {
+            got += 1;
+            errors = 0;
+            // Every picture has to be decoded, but not every one has to be shown.
+            if sent.saturating_sub(shown.load(Ordering::Relaxed)) < WAITING {
+                sent += 1;
+                let message = InvokeResponseBody::Raw(as_message(at, size, planes));
+                closed |= frames.send(message).is_err();
             }
-        };
-        got += 1;
-        // Every picture has to be decoded, but not every one has to be shown.
-        if sent.saturating_sub(shown.load(Ordering::Relaxed)) >= WAITING {
-            continue;
-        }
-        sent += 1;
-        let message = as_message(frame.at, &picture);
-        if frames.send(InvokeResponseBody::Raw(message)).is_err() {
-            return;
+        });
+        if let Err(e) = result {
+            errors += 1;
+            if got == 0 || errors >= ERRORS {
+                return Err(e);
+            }
+            // Go on from the next full one.
+            decoder = None;
         }
     }
-    eprintln!("screen: decoded {got} pictures and showed {sent}");
-    let _ = frames.send(InvokeResponseBody::Raw(Vec::new()));
+    Ok(())
 }
 
-fn as_message(at: u64, picture: &openh264::decoder::DecodedYUV) -> Vec<u8> {
-    use openh264::formats::YUVSource;
-    let (width, height) = picture.dimensions();
-    let (sy, su, sv) = picture.strides();
-    let half = (width / 2, height / 2);
+/// Y, U and V, each with the length of its rows.
+type Planes<'a> = [(&'a [u8], usize); 3];
+/// Gets a decoded picture: when it was captured, its size, and its pixels.
+type Each<'a> = dyn FnMut(u64, (usize, usize), Planes) + 'a;
+
+enum Decoder {
+    Library(Box<decode::Decoder>),
+    OpenH264(Box<openh264::decoder::Decoder>),
+}
+
+impl Decoder {
+    /// `data` is the first picture, which starts with the video's settings.
+    fn new(by: DecodeBy, data: &[u8]) -> anyhow::Result<Self> {
+        Ok(match by {
+            DecodeBy::Gpu => Self::library(decode::Backend::Hardware, data)?,
+            DecodeBy::Cpu => Self::OpenH264(Box::new(openh264::decoder::Decoder::new()?)),
+        })
+    }
+
+    fn library(backend: decode::Backend, data: &[u8]) -> anyhow::Result<Self> {
+        let settings = data
+            .windows(7)
+            .find(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 7);
+        let Some(&[_, _, _, _, profile, constraints, level]) = settings else {
+            anyhow::bail!("the video's settings are missing");
+        };
+        let codec = hang::catalog::H264 {
+            in_band: true,
+            profile,
+            constraints,
+            level,
+        };
+        let mut config = decode::Config::new();
+        config.backend = backend;
+        config.output = moq_video::Output::Cpu;
+        let decoder = decode::Decoder::new(&hang::catalog::VideoConfig::new(codec), &config)?;
+        Ok(Self::Library(Box::new(decoder)))
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Library(d) => d.name(),
+            Self::OpenH264(_) => "openh264",
+        }
+    }
+
+    fn decode(
+        &mut self,
+        frame: &wired_core::screen::VideoFrame,
+        each: &mut Each,
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Library(d) => {
+                d.decode(&frame.data, Timestamp::from_micros(frame.at)?, frame.key)?;
+                while let Some(picture) = d.receive()? {
+                    let at = picture.timestamp.as_micros()? as u64;
+                    let picture = picture.surface.into_i420()?;
+                    let (w, h) = (picture.width() as usize, picture.height() as usize);
+                    let (y, colors) = picture.data().split_at(w * h);
+                    let (u, v) = colors.split_at(w / 2 * (h / 2));
+                    each(at, (w, h), [(y, w), (u, w / 2), (v, w / 2)]);
+                }
+            }
+            Self::OpenH264(d) => {
+                use openh264::formats::YUVSource;
+                if let Some(p) = d.decode(&frame.data)? {
+                    let (y, u, v) = p.strides();
+                    each(
+                        frame.at,
+                        p.dimensions(),
+                        [(p.y(), y), (p.u(), u), (p.v(), v)],
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn as_message(at: u64, (width, height): (usize, usize), planes: Planes) -> Vec<u8> {
     let mut message = Vec::with_capacity(17 + width * height * 3 / 2);
     message.push(2);
     message.extend_from_slice(&at.to_le_bytes());
     message.extend_from_slice(&(width as u32).to_le_bytes());
     message.extend_from_slice(&(height as u32).to_le_bytes());
-    for (plane, stride, (w, h)) in [
-        (picture.y(), sy, (width, height)),
-        (picture.u(), su, half),
-        (picture.v(), sv, half),
-    ] {
+    for (n, (plane, stride)) in planes.into_iter().enumerate() {
+        let (w, h) = if n == 0 {
+            (width, height)
+        } else {
+            (width / 2, height / 2)
+        };
         for row in plane.chunks(stride).take(h) {
             message.extend_from_slice(&row[..w]);
         }
@@ -877,40 +989,58 @@ mod tests {
         assert_eq!(pictures, (0..20).collect::<Vec<_>>(), "none is missing");
     }
 
-    /// What we compress comes out the same when WIRED decodes it itself.
+    /// What we compress comes out the same when WIRED decodes it itself: with
+    /// OpenH264, and through the library that uses the graphics card.
     #[test]
     fn wired_can_decode_it_itself() {
+        let size = Size::new(642, 362);
         let mut compressor = Compressor::new(Quality {
             height: 720,
             fps: 30,
         });
         // A graphics card may hold a few pictures back.
         compressor.by = By::Cpu;
-        let mut decoder = openh264::decoder::Decoder::new().unwrap();
-        let mut messages = Vec::new();
-        for n in 0..12 {
+        let mut video = Vec::new();
+        for n in 0..12u32 {
             compressor
-                .encode(&picture(Size::new(642, 362), n), n == 0, &mut |_, data| {
-                    if let Some(p) = decoder.decode(&data).unwrap() {
-                        messages.push(as_message(u64::from(n), &p));
-                    }
+                .encode(&picture(size, n), n == 0, &mut |key, data| {
+                    video.push(wired_core::screen::VideoFrame {
+                        number: u64::from(n) + 1,
+                        key,
+                        at: u64::from(n) * 33_333,
+                        data,
+                    })
                 })
                 .unwrap();
         }
-        assert!(messages.len() >= 10, "{}", messages.len());
-        let last = messages.last().unwrap();
-        assert_eq!(last.len(), 17 + 642 * 362 * 3 / 2);
-        let wanted = picture(Size::new(642, 362), 11)
-            .surface
-            .into_i420()
-            .unwrap();
-        let off: f64 = last[17..]
-            .iter()
-            .zip(wanted.data())
-            .map(|(a, b)| f64::from(a.abs_diff(*b)))
-            .sum::<f64>()
-            / wanted.data().len() as f64;
-        assert!(off < 12.0, "off by {off} on average");
+        let first = &video[0].data;
+        for mut decoder in [
+            Decoder::new(DecodeBy::Cpu, first).unwrap(),
+            Decoder::library(decode::Backend::Software, first).unwrap(),
+        ] {
+            let mut messages = Vec::new();
+            for frame in &video {
+                decoder
+                    .decode(frame, &mut |at, size, planes| {
+                        messages.push((at, as_message(at, size, planes)))
+                    })
+                    .unwrap();
+            }
+            assert!(messages.len() >= 10, "{}", messages.len());
+            let (at, last) = messages.last().unwrap();
+            assert_eq!(last.len(), 17 + 642 * 362 * 3 / 2);
+            let wanted = picture(size, (at / 33_333) as u32)
+                .surface
+                .into_i420()
+                .unwrap();
+            let off: f64 = last[17..]
+                .iter()
+                .zip(wanted.data())
+                .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                .sum::<f64>()
+                / wanted.data().len() as f64;
+            assert!(off < 12.0, "{}: off by {off} on average", decoder.name());
+        }
     }
 
     /// 1440p works on the processor too, at 30.
