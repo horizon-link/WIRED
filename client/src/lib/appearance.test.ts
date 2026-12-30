@@ -4,6 +4,7 @@ import {
   applyAppearance,
   asksFor,
   avatarHue,
+  contrastColors,
   customPalette,
   hexToHsv,
   hsvToHex,
@@ -48,6 +49,7 @@ describe("appearance", () => {
   it("applies and clears custom colors", () => {
     const props = new Map<string, string>();
     const root = {
+      toggleAttribute: () => false,
       dataset: {} as Record<string, string>,
       style: {
         setProperty: (k: string, v: string) => props.set(k, v),
@@ -67,6 +69,37 @@ describe("appearance", () => {
     expect(initials("  lain ")).toBe("L");
     expect(initials("ñandu")).toBe("Ñ");
     expect(initials("")).toBe("?");
+  });
+});
+
+describe("anonymity mode's colors", () => {
+  const hue = (hex: string) => hexToHsv(hex).h;
+  const apart = (a: number, b: number) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+
+  it("turns blues red, and other colors into their opposite", () => {
+    for (const blue of ["#7fe7ec", "#316ac5"]) {
+      expect(apart(hue(contrastColors({ "--signal": blue })["--signal"]), 355)).toBeLessThan(4);
+    }
+    for (const other of ["#ffd166", "#c6a6ff", "#40c040"]) {
+      expect(apart(hue(contrastColors({ "--signal": other })["--signal"]), hue(other))).toBeGreaterThan(170);
+    }
+    expect(hexToHsv(contrastColors({ "--signal": "#909090" })["--signal"]).s).toBeGreaterThan(0.4);
+  });
+
+  it("changes every color in a theme, wherever it's written", () => {
+    const out = contrastColors({
+      ...customPalette("#3060ff"),
+      "--title": "linear-gradient(to bottom, #0a97ff 0%, #0058ee 8%)",
+      "--tint": "rgb(49 106 197 / 0.07)",
+      "--short": "#05e",
+      "--clear": "#316ac512",
+    });
+    expect(out["--panel"]).toMatch(/^#[0-9a-f]{6}$/);
+    expect(out["--title"]).toMatch(/^linear-gradient\(to bottom, #[0-9a-f]{6} 0%, #[0-9a-f]{6} 8%\)$/);
+    expect(out["--title"]).not.toContain("#0058ee");
+    expect(out["--short"]).toMatch(/^#[0-9a-f]{6}$/);
+    expect(out["--clear"]).toMatch(/^#[0-9a-f]{6}12$/);
+    expect(out["--tint"]).toMatch(/^rgb\(\d+ \d+ \d+ \/ 0.07\)$/);
   });
 });
 

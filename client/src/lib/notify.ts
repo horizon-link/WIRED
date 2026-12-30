@@ -30,6 +30,11 @@ function list(names: string[]): string {
 export function noticeFor(messages: Message[], channels: Channel[]): Notice | null {
   const last = messages[messages.length - 1];
   if (!last) return null;
+  // The desktop keeps old notifications, so these don't say who, where or what.
+  if (messages.some((m) => m.session)) {
+    const body = messages.length === 1 ? "New message" : `${messages.length} new messages`;
+    return { title: "WIRED", body, channel: last.channel };
+  }
   const name = (id: string) => `#${channels.find((c) => c.id === id)?.name ?? "chat"}`;
   if (messages.length === 1) {
     const files = last.files.length === 1 ? last.files[0].name : `${last.files.length} files`;
@@ -68,9 +73,9 @@ export function gatherer(flush: (messages: Message[]) => void) {
       waiting.push(message);
       timer ??= setTimeout(go, Math.max(GATHER_MS, last + PAUSE_MS - Date.now()));
     },
-    /** The author deleted it before the notification went out. */
-    drop(id: string) {
-      waiting = waiting.filter((m) => m.id !== id);
+    /** Erased before the notification went out. */
+    drop(gone: (message: Message) => boolean) {
+      waiting = waiting.filter((m) => !gone(m));
     },
     stop() {
       if (timer) clearTimeout(timer);

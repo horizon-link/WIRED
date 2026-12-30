@@ -36,6 +36,8 @@ export interface Bridge {
   removeMember(member: string): Promise<void>;
   /** Erases the whole group for everyone. Owner only. */
   deleteGroup(): Promise<void>;
+  /** Turning it off erases everything sent while it was on, for everyone. Owner only. */
+  setAnonymous(on: boolean): Promise<void>;
   messages(channel: string, before?: { ts: number; id: string }, limit?: number): Promise<MessagePage>;
   /** `replies`: ids of up to 5 messages in the same channel. */
   send(channel: string, text: string, replies?: string[]): Promise<Message>;
@@ -158,6 +160,7 @@ async function tauriBridge(): Promise<Bridge> {
     setAdmin: (member, admin) => invoke("set_admin", { member, admin }),
     removeMember: (member) => invoke("remove_member", { member }),
     deleteGroup: () => invoke("delete_group"),
+    setAnonymous: (on) => invoke("set_anonymous", { on }),
     messages: (channel, before, limit) =>
       invoke("messages", { channel, beforeTs: before?.ts ?? null, beforeId: before?.id ?? null, limit: limit ?? 50 }),
     send: (channel, text, replies) => invoke("send", { channel, text, replies: replies ?? [] }),

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { getBridge, type Bridge } from "./bridge";
 import {
   ZOOM,
@@ -8,6 +8,7 @@ import {
   currentAppearance,
   parseAppearance,
   setBackgroundImage,
+  showAnonymous,
 } from "./lib/appearance";
 import { Connect } from "./components/Connect";
 import { LinkDialog } from "./components/LinkDialog";
@@ -81,6 +82,9 @@ export default function App() {
       unlisten.then((stop) => stop());
     };
   }, [bridge, refresh]);
+
+  const anonymous = Boolean(status?.group?.anonymous);
+  useLayoutEffect(() => showAnonymous(anonymous), [anonymous]);
 
   if (bridge === null) {
     return (

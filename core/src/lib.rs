@@ -6,10 +6,11 @@
 pub mod event;
 pub mod files;
 pub mod node;
+pub mod sealed;
 pub mod state;
 pub mod store;
 
-pub use files::{AutoDownload, FileRef, FileSettings, Storage};
+pub use files::{AutoDownload, FileRef, FileSettings, Local, Storage};
 pub use node::{
     Author, Found, Member, MessagePage, MessageView, Network, Node, NodeEvent, Options, ReplyView,
     Status, VoiceMember, VoicePacket, VoicePresence, VoiceState, now_ms, restore_identity,

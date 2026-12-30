@@ -8,17 +8,21 @@
 //! - answers only under a random secret path, made fresh each run, so other
 //!   programs on this computer can't guess their way to your files,
 //! - serves only files WIRED has (by hash), with byte ranges for seeking.
+//!
+//! Files from anonymity mode are only in memory, so their pictures come from
+//! here too.
 
-use std::{io::SeekFrom, path::PathBuf, sync::Arc};
+use std::{io::SeekFrom, sync::Arc};
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
 };
+use wired_core::files::Local;
 
 /// Finds a file on this computer by its hash.
 pub type Lookup = Arc<
-    dyn Fn(&str) -> std::pin::Pin<Box<dyn Future<Output = Option<PathBuf>> + Send>> + Send + Sync,
+    dyn Fn(&str) -> std::pin::Pin<Box<dyn Future<Output = Option<Local>> + Send>> + Send + Sync,
 >;
 
 #[derive(Clone)]
@@ -137,14 +141,13 @@ async fn handle(stream: TcpStream, prefix: &str, lookup: Lookup) -> std::io::Res
     }
     .await;
 
-    let Some((path, mime)) = found else {
+    let Some((local, mime)) = found else {
         stream
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .await?;
         return Ok(());
     };
-    let mut file = tokio::fs::File::open(&path).await?;
-    let size = file.metadata().await?.len();
+    let size = local.size()?;
     let (status, start, end) = match range.as_deref().map(|r| parse_range(r, size)) {
         Some(Some((s, e))) => ("206 Partial Content", s, e),
         Some(None) => {
@@ -166,8 +169,24 @@ async fn handle(stream: TcpStream, prefix: &str, lookup: Lookup) -> std::io::Res
     header.push_str("\r\n");
     stream.write_all(header.as_bytes()).await?;
     if !head_only && len > 0 {
-        file.seek(SeekFrom::Start(start)).await?;
-        tokio::io::copy(&mut file.take(len), &mut stream).await?;
+        match local {
+            Local::Disk(path) => {
+                let mut file = tokio::fs::File::open(&path).await?;
+                file.seek(SeekFrom::Start(start)).await?;
+                tokio::io::copy(&mut file.take(len), &mut stream).await?;
+            }
+            Local::Memory(bytes) => {
+                let mut left = len as usize;
+                for chunk in bytes.chunks(start as usize) {
+                    let part = &chunk[..chunk.len().min(left)];
+                    stream.write_all(part).await?;
+                    left -= part.len();
+                    if left == 0 {
+                        break;
+                    }
+                }
+            }
+        }
     }
     stream.flush().await
 }
@@ -200,9 +219,14 @@ mod tests {
         let file = dir.path().join("f");
         std::fs::write(&file, b"0123456789").unwrap();
         let hash = "a".repeat(64);
-        let (want, path) = (hash.clone(), file.clone());
+        let secret = "c".repeat(64);
+        let sealed = Arc::new(wired_core::sealed::Sealed::new(b"abcdefghij"));
+        let known = [
+            (hash.clone(), Local::Disk(file)),
+            (secret.clone(), Local::Memory(sealed)),
+        ];
         let lookup: Lookup = Arc::new(move |h| {
-            let found = (h == want).then(|| path.clone());
+            let found = known.iter().find(|k| k.0 == h).map(|k| k.1.clone());
             Box::pin(async move { found })
         });
         let server = MediaServer::start(lookup).await.unwrap();
@@ -228,6 +252,12 @@ mod tests {
         assert!(part.starts_with("HTTP/1.1 206"));
         assert!(part.contains("Content-Range: bytes 2-4/10"));
         assert!(part.ends_with("234"));
+
+        // The same from memory.
+        let full = get(server.url(&secret, "image/png"), None).await;
+        assert!(full.contains("Cache-Control: no-store") && full.ends_with("\r\n\r\nabcdefghij"));
+        let part = get(server.url(&secret, "video/mp4"), Some("bytes=2-4")).await;
+        assert!(part.ends_with("\r\n\r\ncde"));
 
         let guessed = server
             .url(&hash, "video/mp4")

@@ -192,7 +192,7 @@ pub async fn download(state: State<'_, AppState>, hash: String) -> Res<()> {
         .map_err(|e| e.to_string())
 }
 
-/// Where a downloaded file is, for showing pictures and videos.
+/// Where a downloaded file is on disk, for showing pictures.
 #[tauri::command]
 pub async fn file_path(state: State<'_, AppState>, hash: String) -> Res<Option<String>> {
     Ok(node(&state)
@@ -230,6 +230,9 @@ pub async fn open_file(
         return Err("This kind of file can run programs, so WIRED only saves it.".into());
     }
     let node = node(&state).await;
+    if node.is_secret(&hash) {
+        return Err("Files from anonymity mode only open inside WIRED. Save it first.".into());
+    }
     let source = node
         .file_path(&hash)
         .ok_or("That file isn't downloaded yet.")?;
@@ -258,9 +261,7 @@ pub async fn save_file(
     name: String,
 ) -> Res<bool> {
     let node = node(&state).await;
-    let source = node
-        .file_path(&hash)
-        .ok_or("That file isn't downloaded yet.")?;
+    let source = node.file(&hash).ok_or("That file isn't downloaded yet.")?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut dialog = app.dialog().file();
     if let Ok(downloads) = app.path().download_dir() {
@@ -275,7 +276,7 @@ pub async fn save_file(
     let Some(target) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
         return Ok(false);
     };
-    tokio::task::spawn_blocking(move || wired_core::files::export(&source, &target))
+    tokio::task::spawn_blocking(move || source.save(&target))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("Couldn't save it: {e}"))?;

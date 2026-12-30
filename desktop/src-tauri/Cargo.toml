@@ -48,7 +48,11 @@ wired-core = { path = "../../core" }
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
 
-# Desktop notifications.
+# No crash dumps.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Desktop notifications, and running without swap.
 [target.'cfg(target_os = "linux")'.dependencies]
 futures-util = { version = "0.3", default-features = false }
 zbus = "5"
@@ -56,8 +60,9 @@ zbus = "5"
 [target.'cfg(windows)'.dependencies]
 # Desktop notifications.
 tauri-winrt-notification = "0.8"
-# A plain Windows message box when WIRED can't open its window.
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation"] }
+# A plain Windows message box when WIRED can't open its window, and no crash
+# dumps.
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Foundation", "Win32_System_Diagnostics_Debug"] }
 
 [features]
 default = ["echo"]

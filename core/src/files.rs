@@ -15,17 +15,25 @@
 //! go too, unless another message still has the same file. Originals the sender
 //! shared from their own folders, and copies people saved elsewhere, are never
 //! touched.
+//!
+//! Files sent in anonymity mode are kept in memory, encrypted (see
+//! [`crate::sealed`]), and never written to disk unless someone saves them. Ones
+//! too big for that can't be sent in it.
 
 use std::{
+    collections::HashMap,
     fs,
     io::{Read, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
 };
 
 use anyhow::{Context, anyhow, bail};
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+
+use crate::sealed::Sealed;
 
 /// Identifies the file transfer protocol during the connection handshake.
 pub const ALPN_FILES: &[u8] = b"wired/files/1";
@@ -34,6 +42,9 @@ pub const AUTO_DOWNLOAD: u64 = 10 * 1024 * 1024;
 /// Files up to this size are copied into WIRED's folder when sent. Bigger ones
 /// are shared from where they are, so a 50 GB file isn't duplicated.
 pub const COPY_LIMIT: u64 = 100 * 1024 * 1024;
+/// The biggest file kept in memory in anonymity mode, and the most in total.
+pub const MAX_IN_MEMORY: u64 = 100 * 1024 * 1024;
+pub const MEMORY_LIMIT: u64 = 500 * 1024 * 1024;
 pub const MAX_FILES_PER_MESSAGE: usize = 10;
 pub const MAX_FILE_NAME: usize = 255;
 
@@ -182,12 +193,82 @@ pub fn open_dir(hash: &str) -> PathBuf {
 #[derive(Clone, Debug)]
 pub struct FileStore {
     dir: PathBuf,
+    /// Files from anonymity mode.
+    memory: Arc<Mutex<Memory>>,
+}
+
+#[derive(Debug, Default)]
+struct Memory {
+    complete: HashMap<String, Arc<Sealed>>,
+    /// Downloads in progress, with the size they'll have.
+    partial: HashMap<String, (u64, Sealed)>,
+}
+
+/// A file on this computer.
+#[derive(Clone, Debug)]
+pub enum Local {
+    Disk(PathBuf),
+    Memory(Arc<Sealed>),
+}
+
+impl Local {
+    pub fn size(&self) -> std::io::Result<u64> {
+        Ok(match self {
+            Local::Disk(path) => fs::metadata(path)?.len(),
+            Local::Memory(bytes) => bytes.len() as u64,
+        })
+    }
+
+    /// The first `max` bytes, as text if it is text.
+    pub fn head_text(&self, max: usize) -> anyhow::Result<Option<String>> {
+        match self {
+            Local::Disk(path) => head_text(path, max),
+            Local::Memory(bytes) => Ok(as_text(&bytes.read(0..max))),
+        }
+    }
+
+    /// Writes a copy somewhere the person chose.
+    pub fn save(&self, to: &Path) -> anyhow::Result<()> {
+        let tmp = beside(to, "wired-saving");
+        match self {
+            Local::Disk(path) => {
+                fs::copy(path, &tmp)?;
+            }
+            Local::Memory(bytes) => {
+                let mut out = fs::File::create(&tmp)?;
+                for chunk in bytes.chunks(0) {
+                    out.write_all(&chunk)?;
+                }
+            }
+        }
+        // Opened for writing: Windows can't sync it otherwise.
+        fs::OpenOptions::new().append(true).open(&tmp)?.sync_all()?;
+        fs::rename(&tmp, to)?;
+        Ok(())
+    }
+}
+
+/// `path` with something added to its name, for a file that isn't done yet.
+fn beside(path: &Path, extra: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".");
+    name.push(extra);
+    path.with_file_name(name)
+}
+
+/// Where a download goes.
+#[derive(Clone, Debug)]
+pub(crate) enum Place {
+    /// Written to the first path, then moved to the second.
+    Disk(PathBuf, PathBuf),
+    Memory,
 }
 
 impl FileStore {
     pub fn new(dir: PathBuf) -> anyhow::Result<Self> {
         fs::create_dir_all(&dir)?;
-        Ok(Self { dir })
+        let memory = Arc::default();
+        Ok(Self { dir, memory })
     }
 
     pub fn dir(&self) -> &Path {
@@ -206,16 +287,69 @@ impl FileStore {
         self.complete(hash).is_file()
     }
 
+    /// WIRED's folder, as a place to download to.
+    pub(crate) fn folder(&self, hash: &str) -> Place {
+        Place::Disk(self.partial(hash), self.complete(hash))
+    }
+
     /// Bytes already downloaded of an unfinished file.
-    pub fn partial_len(&self, hash: &str) -> u64 {
-        fs::metadata(self.partial(hash))
-            .map(|m| m.len())
-            .unwrap_or(0)
+    pub(crate) fn partial_len(&self, hash: &str, place: &Place) -> u64 {
+        match place {
+            Place::Disk(part, _) => fs::metadata(part).map(|m| m.len()).unwrap_or(0),
+            Place::Memory => {
+                let memory = self.memory.lock().unwrap();
+                memory.partial.get(hash).map_or(0, |p| p.1.len() as u64)
+            }
+        }
+    }
+
+    pub fn in_memory(&self, hash: &str) -> Option<Arc<Sealed>> {
+        self.memory.lock().unwrap().complete.get(hash).cloned()
+    }
+
+    /// Whether another file of this size may go in memory.
+    pub fn memory_fits(&self, size: u64) -> bool {
+        let memory = self.memory.lock().unwrap();
+        let used = memory
+            .complete
+            .values()
+            .map(|b| b.len() as u64)
+            .sum::<u64>()
+            + memory.partial.values().map(|p| p.0).sum::<u64>();
+        size <= MAX_IN_MEMORY && used + size <= MEMORY_LIMIT
+    }
+
+    /// Keeps bytes under their hash, in memory only.
+    pub fn put_in_memory(&self, bytes: Sealed) -> String {
+        let mut hasher = blake3::Hasher::new();
+        for chunk in bytes.chunks(0) {
+            hasher.update(&chunk);
+        }
+        let hash = hasher.finalize().to_hex().to_string();
+        let mut memory = self.memory.lock().unwrap();
+        memory.partial.remove(&hash);
+        memory.complete.insert(hash.clone(), Arc::new(bytes));
+        hash
+    }
+
+    pub fn forget_from_memory(&self, hash: &str) {
+        let mut memory = self.memory.lock().unwrap();
+        memory.complete.remove(hash);
+        memory.partial.remove(hash);
+    }
+
+    pub fn clear_memory(&self) {
+        *self.memory.lock().unwrap() = Memory::default();
     }
 
     /// Erases WIRED's copy of a file: complete, half downloaded, or put in the
     /// temporary folder to be opened.
     pub fn remove(&self, hash: &str) {
+        self.forget_from_memory(hash);
+        self.remove_from_disk(hash);
+    }
+
+    pub fn remove_from_disk(&self, hash: &str) {
         let _ = fs::remove_file(self.complete(hash));
         let _ = fs::remove_file(self.partial(hash));
         if is_hash(hash) {
@@ -303,24 +437,29 @@ pub(crate) async fn read_request(recv: &mut RecvStream) -> anyhow::Result<Reques
 /// Answers a request: "not here", or the file's bytes from `offset` on.
 pub(crate) async fn serve(
     send: &mut SendStream,
-    path: Option<&Path>,
+    file: Option<Local>,
     offset: u64,
 ) -> anyhow::Result<()> {
-    let opened = match path {
-        Some(path) => tokio::fs::File::open(path).await.ok(),
-        None => None,
-    };
-    let Some(mut file) = opened else {
-        send.write_all(&[NOT_HERE]).await?;
-        send.finish()?;
-        return Ok(());
-    };
-    let size = file.metadata().await?.len();
-    let offset = offset.min(size);
-    send.write_all(&[OK]).await?;
-    send.write_all(&(size - offset).to_be_bytes()).await?;
-    file.seek(SeekFrom::Start(offset)).await?;
-    tokio::io::copy(&mut file, send).await?;
+    match file {
+        Some(Local::Memory(bytes)) => {
+            let offset = (offset as usize).min(bytes.len());
+            send.write_all(&[OK]).await?;
+            send.write_all(&((bytes.len() - offset) as u64).to_be_bytes())
+                .await?;
+            for chunk in bytes.chunks(offset) {
+                send.write_all(&chunk).await?;
+            }
+        }
+        Some(Local::Disk(path)) if let Ok(mut file) = tokio::fs::File::open(&path).await => {
+            let size = file.metadata().await?.len();
+            let offset = offset.min(size);
+            send.write_all(&[OK]).await?;
+            send.write_all(&(size - offset).to_be_bytes()).await?;
+            file.seek(SeekFrom::Start(offset)).await?;
+            tokio::io::copy(&mut file, send).await?;
+        }
+        _ => send.write_all(&[NOT_HERE]).await?,
+    }
     send.finish()?;
     Ok(())
 }
@@ -331,12 +470,13 @@ pub(crate) enum Fetched {
     NotHere,
 }
 
-/// Reads the answer to a request into the `.part` file, reporting progress.
-/// Checks the hash at the end and moves the file into place.
+/// Reads the answer to a request into its place, reporting progress. Checks the
+/// hash at the end.
 pub(crate) async fn receive(
     recv: &mut RecvStream,
     store: &FileStore,
     file: &FileRef,
+    place: &Place,
     mut progress: impl FnMut(u64),
 ) -> anyhow::Result<Fetched> {
     let mut status = [0u8; 1];
@@ -348,18 +488,42 @@ pub(crate) async fn receive(
     recv.read_exact(&mut remaining).await?;
     let remaining = u64::from_be_bytes(remaining);
 
-    let part = store.partial(&file.hash);
-    let have = store.partial_len(&file.hash);
+    let have = store.partial_len(&file.hash, place);
     if have + remaining != file.size {
         bail!("the other side has a different file");
     }
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut got = have;
+
+    let Place::Disk(part, done) = place else {
+        while got < file.size {
+            let n = recv
+                .read(&mut buf)
+                .await?
+                .ok_or_else(|| anyhow!("the connection closed early"))?;
+            let mut memory = store.memory.lock().unwrap();
+            let (_, bytes) = memory
+                .partial
+                .entry(file.hash.clone())
+                .or_insert_with(|| (file.size, Sealed::with_capacity(file.size as usize)));
+            bytes.append(&buf[..n]);
+            got = bytes.len() as u64;
+            drop(memory);
+            progress(got);
+        }
+        let partial = store.memory.lock().unwrap().partial.remove(&file.hash);
+        let hash = store.put_in_memory(partial.unwrap_or_default().1);
+        if hash != file.hash {
+            store.forget_from_memory(&hash);
+            bail!("the download didn't match, so it was thrown away");
+        }
+        return Ok(Fetched::Done);
+    };
     let mut out = tokio::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&part)
+        .open(part)
         .await?;
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut got = have;
     while got < file.size {
         let n = recv
             .read(&mut buf)
@@ -373,13 +537,13 @@ pub(crate) async fn receive(
     out.sync_all().await?;
     drop(out);
 
-    let (store2, hash, part2) = (store.clone(), file.hash.clone(), part.clone());
+    let (hash, part2) = (file.hash.clone(), part.clone());
     let actual = tokio::task::spawn_blocking(move || hash_file(&part2)).await??;
     if actual != hash {
-        let _ = fs::remove_file(&part);
+        let _ = fs::remove_file(part);
         bail!("the download didn't match, so it was thrown away");
     }
-    fs::rename(&part, store2.complete(&hash))?;
+    fs::rename(part, done)?;
     Ok(Fetched::Done)
 }
 
@@ -389,26 +553,30 @@ pub fn head_text(path: &Path, max: usize) -> anyhow::Result<Option<String>> {
     fs::File::open(path)?
         .take(max as u64)
         .read_to_end(&mut buf)?;
+    Ok(as_text(&buf))
+}
+
+fn as_text(buf: &[u8]) -> Option<String> {
     // Some Windows programs save text as UTF-16, or mark UTF-8 at the start.
     if let Some(bytes) = buf.strip_prefix(&[0xff, 0xfe]) {
-        return Ok(utf16(bytes, u16::from_le_bytes));
+        return utf16(bytes, u16::from_le_bytes);
     }
     if let Some(bytes) = buf.strip_prefix(&[0xfe, 0xff]) {
-        return Ok(utf16(bytes, u16::from_be_bytes));
+        return utf16(bytes, u16::from_be_bytes);
     }
-    let buf = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buf);
+    let buf = buf.strip_prefix(b"\xef\xbb\xbf").unwrap_or(buf);
     // Cut a multi-byte character split at the end, then check it's text.
     let text = match std::str::from_utf8(buf) {
         Ok(t) => t.to_string(),
         Err(e) if e.error_len().is_none() => {
             String::from_utf8_lossy(&buf[..e.valid_up_to()]).into()
         }
-        Err(_) => return Ok(None),
+        Err(_) => return None,
     };
     if text.contains('\0') {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(text))
+    Some(text)
 }
 
 fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
@@ -427,13 +595,9 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> Option<String> {
         .filter(|text| !text.contains('\0'))
 }
 
-/// Copies a finished file somewhere the person chose.
+/// Copies a finished file on disk somewhere the person chose.
 pub fn export(from: &Path, to: &Path) -> anyhow::Result<()> {
-    let tmp = to.with_extension("wired-saving");
-    fs::copy(from, &tmp)?;
-    fs::File::open(&tmp)?.sync_all()?;
-    fs::rename(&tmp, to)?;
-    Ok(())
+    Local::Disk(from.into()).save(to)
 }
 
 /// Writes `len` bytes of `seed`-derived data, for tests that need big files.

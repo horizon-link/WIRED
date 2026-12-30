@@ -51,6 +51,17 @@ describe("merge", () => {
     expect(list[0].id).toBe("m5");
   });
 
+  it("drops what was sent in anonymity mode when it ends", () => {
+    const secret = { ...msg("a", 1), session: "s1" };
+    const later = { ...msg("b", 2), session: "s2" };
+    const reply = { ...msg("c", 3), replies: [{ id: "a", author: { id: "kei", name: "kei" }, text: "psst", files: 0 }] };
+    const page = { messages: [secret, later, reply], has_more: false, first_unread: null };
+    let state = reducer(initialState(), { type: "history", channelId: "c", page, mode: "latest" });
+    state = reducer(state, { type: "event", event: { type: "session_erased", session: "s1" } });
+    expect(state.messages.c.map((m) => m.id)).toEqual(["b", "c"]);
+    expect(JSON.stringify(state.messages.c)).not.toContain("psst");
+  });
+
   it("keeps everything you scrolled up to", () => {
     const page = (from: number, count: number) => ({
       messages: Array.from({ length: count }, (_, i) => msg(`m${String(from + i).padStart(5, "0")}`, from + i)),

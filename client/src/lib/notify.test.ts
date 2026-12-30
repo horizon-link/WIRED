@@ -40,6 +40,12 @@ describe("what gets a notification", () => {
 });
 
 describe("what it says", () => {
+  it("gives nothing away in anonymity mode", () => {
+    const secret = msg("meet at nine", { session: "s1" });
+    expect(noticeFor([secret], channels)).toEqual({ title: "WIRED", body: "New message", channel: "c1" });
+    expect(noticeFor([msg("hi"), secret], channels)?.body).toBe("2 new messages");
+  });
+
   it("shows one message without marks or spoilers", () => {
     expect(noticeFor([msg("**wow** ||he dies||")], channels)).toEqual({
       title: "kei in #chat",
@@ -92,7 +98,7 @@ describe("gathering", () => {
     const g = gatherer(flush);
     const oops = msg("oops");
     g.add(oops);
-    g.drop(oops.id);
+    g.drop((m) => m.id === oops.id);
     vi.advanceTimersByTime(GATHER_MS);
     expect(flush).not.toHaveBeenCalled();
   });

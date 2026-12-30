@@ -34,13 +34,15 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::{
     event::{
-        AVATAR_MIMES, Body, Event, FORMAT_VERSION, MAX_AVATAR_BYTES, MAX_MENTIONS, MAX_NAME_CHARS,
-        MAX_REPLIES, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex, parse_key,
+        ANONYMOUS_VERSION, AVATAR_MIMES, Body, Event, FORMAT_VERSION, MAX_AVATAR_BYTES,
+        MAX_MENTIONS, MAX_NAME_CHARS, MAX_REPLIES, MAX_TEXT_CHARS, Payload, SignedEvent, key_hex,
+        parse_key,
     },
     files::{
-        self, ALPN_FILES, COPY_LIMIT, Fetched, FileRef, FileSettings, FileStore,
-        MAX_FILES_PER_MESSAGE, Request, Storage,
+        self, ALPN_FILES, COPY_LIMIT, Fetched, FileRef, FileSettings, FileStore, Local,
+        MAX_FILES_PER_MESSAGE, MAX_IN_MEMORY, Place, Request, Storage,
     },
+    sealed::Sealed,
     state::{ChannelInfo, GroupInfo, GroupState, token_hash},
     store::{ErasedSlot, Outgoing, Store, StoredEvent},
 };
@@ -126,6 +128,8 @@ pub struct MessageView {
     /// When the author last changed it, if they did (their clock, unix ms).
     pub edited: Option<i64>,
     pub pinned: bool,
+    /// The anonymity mode session it was sent in. It's erased with it.
+    pub session: Option<String>,
 }
 
 /// A message being replied to, as a short quote.
@@ -152,6 +156,8 @@ pub struct FileView {
     pub have: u64,
     /// Runs something if opened (a program or script): offer Save only.
     pub risky: bool,
+    /// Sent in anonymity mode: kept in memory, and on disk only if saved.
+    pub in_memory: bool,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +232,10 @@ pub enum NodeEvent {
     Removed {
         channel: String,
         id: String,
+    },
+    /// Anonymity mode was turned off, and what was sent in it is erased.
+    SessionErased {
+        session: String,
     },
     /// A download started, moved along, finished or failed.
     File {
@@ -469,6 +479,8 @@ pub struct Inner {
     downloading: Mutex<HashMap<String, u64>>,
     /// Files we want but couldn't get yet; retried when someone connects.
     wanted: Mutex<HashSet<String>>,
+    /// Files from anonymity mode, which nothing on disk mentions.
+    secret_files: Mutex<HashMap<String, KnownFile>>,
     /// Ourselves, for starting background work from `&self` methods.
     this: Weak<Inner>,
     /// Our own voice channel and mute state. Not saved: you leave on restart.
@@ -578,6 +590,7 @@ impl Node {
             voice_in: Mutex::new(None),
             downloading: Mutex::new(HashMap::new()),
             wanted: Mutex::new(HashSet::new()),
+            secret_files: Mutex::default(),
         });
         inner.reload_state();
         // An older version may have received our removal without understanding it.
@@ -931,6 +944,22 @@ impl Node {
         Ok(())
     }
 
+    /// Turns anonymity mode on or off. Everything sent while it's on is erased
+    /// for everyone when it's turned off. Only the owner can.
+    pub fn set_anonymous(&self, on: bool) -> anyhow::Result<()> {
+        {
+            let state = self.0.state.lock().unwrap();
+            if !state.is_owner(&self.0.me) {
+                bail!("Only the owner can change anonymity mode.");
+            }
+            if state.group.as_ref().is_some_and(|g| g.anonymous.is_some()) == on {
+                return Ok(());
+            }
+        }
+        self.0.write(Body::Anonymous { on })?;
+        Ok(())
+    }
+
     /// Takes someone out of the group. The owner can remove anyone else, admins
     /// only regular members. The group is erased on their computer; what they
     /// wrote stays for the others.
@@ -1024,6 +1053,8 @@ impl Node {
         if paths.is_empty() || paths.len() > MAX_FILES_PER_MESSAGE {
             bail!("Send between 1 and {MAX_FILES_PER_MESSAGE} files at a time.");
         }
+        // In anonymity mode nothing is copied to disk.
+        let secret = self.0.anonymous();
         let mut refs = Vec::new();
         for path in paths {
             let store = self.0.files.clone();
@@ -1033,7 +1064,13 @@ impl Node {
                 if !meta.is_file() {
                     bail!("{} isn't a file.", path.display());
                 }
-                let hash = files::hash_file(&path)?;
+                let hash = if secret {
+                    let name = files::clean_file_name(&path.to_string_lossy());
+                    room_in_memory(&store, &name, meta.len())?;
+                    store.put_in_memory(Sealed::new(&fs::read(&path)?))
+                } else {
+                    files::hash_file(&path)?
+                };
                 let name = files::clean_file_name(&path.to_string_lossy());
                 let file = FileRef {
                     mime: files::mime_for(&name),
@@ -1041,7 +1078,9 @@ impl Node {
                     name,
                     size: meta.len(),
                 };
-                if meta.len() <= COPY_LIMIT {
+                if secret {
+                    Ok((file, None))
+                } else if meta.len() <= COPY_LIMIT {
                     store.copy_in(&path, &hash)?;
                     Ok((file, None))
                 } else {
@@ -1049,12 +1088,19 @@ impl Node {
                 }
             })
             .await??;
-            if let Some(source) = source {
+            if secret {
+                self.0.remember_secret(&file, &self.0.me);
+            } else if let Some(source) = source {
                 self.0
                     .store
                     .set(&format!("src:{}", file.hash), &source.to_string_lossy())?;
             }
             refs.push(file);
+        }
+        if self.0.anonymous() != secret {
+            self.0
+                .forget_files(refs.into_iter().map(|f| f.hash).collect());
+            bail!("Anonymity mode just changed. Send it again.");
         }
         self.send_with(channel, text, refs, replies)
     }
@@ -1068,8 +1114,13 @@ impl Node {
         bytes: &[u8],
         replies: &[String],
     ) -> anyhow::Result<MessageView> {
-        let hash = self.0.files.put_bytes(bytes)?;
         let name = files::clean_file_name(name);
+        let hash = if self.0.anonymous() {
+            room_in_memory(&self.0.files, &name, bytes.len() as u64)?;
+            self.0.files.put_in_memory(Sealed::new(bytes))
+        } else {
+            self.0.files.put_bytes(bytes)?
+        };
         let file = FileRef {
             mime: files::mime_for(&name),
             hash,
@@ -1117,8 +1168,13 @@ impl Node {
             let state = self.0.state.lock().unwrap();
             mentioned(text, &state.members, &self.0.me)
         };
+        let secret = self.0.anonymous();
         for file in &attached {
-            self.0.remember_file(file, &self.0.me);
+            if secret {
+                self.0.remember_secret(file, &self.0.me);
+            } else {
+                self.0.remember_file(file, &self.0.me);
+            }
         }
         let event = self.0.write(Body::Message {
             channel: channel.into(),
@@ -1338,7 +1394,7 @@ impl Node {
         if inner.known_file(hash).is_none() {
             bail!("That file isn't in this group.");
         }
-        if inner.local_file(hash).is_some() {
+        if inner.local(hash).is_some() {
             return Ok(());
         }
         inner.wanted.lock().unwrap().insert(hash.to_string());
@@ -1346,9 +1402,22 @@ impl Node {
         Ok(())
     }
 
-    /// Where a file is on this computer, if it's here.
+    /// A file, if it's on this computer: on disk or in memory.
+    pub fn file(&self, hash: &str) -> Option<Local> {
+        self.0.local(hash)
+    }
+
+    /// Whether a file was sent in anonymity mode, so it stays off the disk.
+    pub fn is_secret(&self, hash: &str) -> bool {
+        self.0.is_secret(hash)
+    }
+
+    /// Where a file is on disk, if it's there.
     pub fn file_path(&self, hash: &str) -> Option<std::path::PathBuf> {
-        self.0.local_file(hash)
+        match self.0.local(hash)? {
+            Local::Disk(path) => Some(path),
+            Local::Memory(_) => None,
+        }
     }
 
     /// The folder where WIRED keeps files.
@@ -1390,23 +1459,21 @@ impl Node {
 
     /// The start of a text file (for code previews).
     pub fn file_head(&self, hash: &str, max: usize) -> anyhow::Result<Option<String>> {
-        let path = self
-            .0
-            .local_file(hash)
+        let file = self
+            .file(hash)
             .ok_or_else(|| anyhow!("That file isn't downloaded yet."))?;
-        files::head_text(&path, max.min(64 * 1024))
+        file.head_text(max.min(64 * 1024))
     }
 
     /// All of a text file, for copying. `None` if it isn't text.
     pub fn file_text(&self, hash: &str) -> anyhow::Result<Option<String>> {
-        let path = self
-            .0
-            .local_file(hash)
+        let file = self
+            .file(hash)
             .ok_or_else(|| anyhow!("That file isn't downloaded yet."))?;
-        if fs::metadata(&path)?.len() > MAX_COPIED_TEXT {
+        if file.size()? > MAX_COPIED_TEXT {
             bail!("That file is too big to copy. Save it instead.");
         }
-        files::head_text(&path, MAX_COPIED_TEXT as usize)
+        file.head_text(MAX_COPIED_TEXT as usize)
     }
 
     pub fn members(&self) -> Vec<Member> {
@@ -1428,7 +1495,7 @@ impl Node {
                 avatar: state
                     .avatars
                     .get(id)
-                    .filter(|f| inner.local_file(&f.hash).is_some())
+                    .filter(|f| inner.local(&f.hash).is_some())
                     .map(|f| f.hash.clone()),
             })
             .collect()
@@ -1645,7 +1712,42 @@ impl Inner {
 
     // --- files ----------------------------------------------------------------------
 
+    fn anonymous(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.group.as_ref().is_some_and(|g| g.anonymous.is_some())
+    }
+
+    /// Notes a file from anonymity mode, in memory only.
+    fn remember_secret(&self, file: &FileRef, author: &str) {
+        let mut files = self.secret_files.lock().unwrap();
+        files.entry(file.hash.clone()).or_insert_with(|| KnownFile {
+            file: file.clone(),
+            author: author.to_string(),
+        });
+    }
+
+    /// Only sent in anonymity mode, not also in an ordinary message.
+    fn is_secret(&self, hash: &str) -> bool {
+        self.secret_files.lock().unwrap().contains_key(hash)
+            && !matches!(self.store.get(&format!("fileref:{hash}")), Ok(Some(_)))
+    }
+
+    /// Where a download of this file goes.
+    fn place_for(&self, hash: &str) -> Place {
+        if self.is_secret(hash) {
+            Place::Memory
+        } else {
+            self.files.folder(hash)
+        }
+    }
+
     fn remember_file(&self, file: &FileRef, author: &str) {
+        // It was only in memory so far, and now an ordinary message has it too.
+        if let Some(bytes) = self.files.in_memory(&file.hash)
+            && self.files.put_bytes(&bytes.read(0..bytes.len())).is_ok()
+        {
+            self.files.forget_from_memory(&file.hash);
+        }
         let key = format!("fileref:{}", file.hash);
         if self.store.get(&key).ok().flatten().is_none()
             && let Ok(json) = serde_json::to_string(&KnownFile {
@@ -1663,7 +1765,9 @@ impl Inner {
         if hashes.is_empty() {
             return;
         }
+        // By ordinary messages and profile pictures, and in anonymity mode.
         let mut used: HashMap<String, KnownFile> = HashMap::new();
+        let mut used_secretly: HashMap<String, KnownFile> = HashMap::new();
         for row in self
             .store
             .messages_with_files(None, None)
@@ -1671,6 +1775,11 @@ impl Inner {
         {
             let p = row.event.payload;
             if let Body::Message { files, .. } = p.body {
+                let used = if p.session.is_some() {
+                    &mut used_secretly
+                } else {
+                    &mut used
+                };
                 for file in files {
                     let author = p.author.clone();
                     used.entry(file.hash.clone())
@@ -1686,6 +1795,9 @@ impl Inner {
         }
         for hash in hashes {
             let _ = self.store.delete(&format!("fileref:{hash}"));
+            if !used_secretly.contains_key(&hash) {
+                self.secret_files.lock().unwrap().remove(&hash);
+            }
             if let Some(known) = used.get(&hash) {
                 // The note may have named the deleted message's sender.
                 self.remember_file(&known.file, &known.author);
@@ -1693,6 +1805,19 @@ impl Inner {
             }
             // Only a note of where a big file of ours is. The file stays.
             let _ = self.store.delete(&format!("src:{hash}"));
+            if let Some(known) = used_secretly.get(&hash) {
+                // Only anonymity mode still has it, so it comes off the disk.
+                self.remember_secret(&known.file, &known.author);
+                if self.files.has_complete(&hash) {
+                    if self.files.memory_fits(known.file.size)
+                        && let Ok(bytes) = fs::read(self.files.complete(&hash))
+                    {
+                        self.files.put_in_memory(Sealed::new(&bytes));
+                    }
+                    self.files.remove_from_disk(&hash);
+                }
+                continue;
+            }
             self.wanted.lock().unwrap().remove(&hash);
             self.files.remove(&hash);
         }
@@ -1805,33 +1930,43 @@ impl Inner {
     }
 
     fn known_file(&self, hash: &str) -> Option<KnownFile> {
-        self.store
-            .get(&format!("fileref:{hash}"))
-            .ok()
-            .flatten()
+        let noted = self.store.get(&format!("fileref:{hash}")).ok().flatten();
+        noted
             .and_then(|json| serde_json::from_str(&json).ok())
+            .or_else(|| {
+                let files = self.secret_files.lock().unwrap();
+                files.get(hash).cloned()
+            })
     }
 
     /// The file on this computer: downloaded or copied in, or (for big files we
     /// sent) where it was when we sent it.
-    fn local_file(&self, hash: &str) -> Option<std::path::PathBuf> {
+    fn local(&self, hash: &str) -> Option<Local> {
+        if let Some(bytes) = self.files.in_memory(hash) {
+            return Some(Local::Memory(bytes));
+        }
         if self.files.has_complete(hash) {
-            return Some(self.files.complete(hash));
+            return Some(Local::Disk(self.files.complete(hash)));
         }
         let source = self.store.get(&format!("src:{hash}")).ok().flatten()?;
         let path = std::path::PathBuf::from(source);
-        path.is_file().then_some(path)
+        path.is_file().then_some(Local::Disk(path))
     }
 
     fn file_view(&self, file: &FileRef) -> FileView {
-        let (state, have) = if self.local_file(&file.hash).is_some() {
+        let in_memory = self.is_secret(&file.hash);
+        let partial = || {
+            let place = self.place_for(&file.hash);
+            self.files.partial_len(&file.hash, &place)
+        };
+        let (state, have) = if self.local(&file.hash).is_some() {
             (FileState::Ready, file.size)
         } else if let Some(have) = self.downloading.lock().unwrap().get(&file.hash) {
             (FileState::Downloading, *have)
         } else if self.wanted.lock().unwrap().contains(&file.hash) {
-            (FileState::Waiting, self.files.partial_len(&file.hash))
+            (FileState::Waiting, partial())
         } else {
-            (FileState::Remote, self.files.partial_len(&file.hash))
+            (FileState::Remote, partial())
         };
         FileView {
             hash: file.hash.clone(),
@@ -1841,6 +1976,7 @@ impl Inner {
             state,
             have,
             risky: files::is_risky(&file.name),
+            in_memory,
         }
     }
 
@@ -1882,8 +2018,16 @@ impl Inner {
         let Some(known) = self.known_file(&hash) else {
             return;
         };
-        if self.local_file(&hash).is_some() {
+        if self.local(&hash).is_some() {
             self.wanted.lock().unwrap().remove(&hash);
+            return;
+        }
+        let place = self.place_for(&hash);
+        let have = self.files.partial_len(&hash, &place);
+        if matches!(place, Place::Memory) && have == 0 && !self.files.memory_fits(known.file.size) {
+            self.wanted.lock().unwrap().remove(&hash);
+            let full = room_in_memory(&self.files, &known.file.name, known.file.size);
+            self.emit_file(&known.file, full.err().map(|e| e.to_string()));
             return;
         }
         {
@@ -1891,7 +2035,7 @@ impl Inner {
             if downloading.contains_key(&hash) {
                 return;
             }
-            downloading.insert(hash.clone(), self.files.partial_len(&hash));
+            downloading.insert(hash.clone(), have);
         }
         // People we're connected to are online for sure, so ask them first,
         // the sender before anyone else. Then try the sender anyway.
@@ -1916,7 +2060,7 @@ impl Inner {
                 if self.known_file(&file.hash).is_none() {
                     break; // deleted in the meantime
                 }
-                match self.fetch_from(&source, &file).await {
+                match self.fetch_from(&source, &file, &place).await {
                     Ok(Fetched::Done) => {
                         done = true;
                         break;
@@ -1945,7 +2089,12 @@ impl Inner {
         });
     }
 
-    async fn fetch_from(&self, source: &str, file: &FileRef) -> anyhow::Result<Fetched> {
+    async fn fetch_from(
+        &self,
+        source: &str,
+        file: &FileRef,
+        place: &Place,
+    ) -> anyhow::Result<Fetched> {
         let group = self.group_id().ok_or_else(|| anyhow!("not in a group"))?;
         // Someone we can't reach simply doesn't have it for now.
         let Some(addr) = self.addr_for(source) else {
@@ -1965,14 +2114,14 @@ impl Inner {
             &Request {
                 group,
                 hash: file.hash.clone(),
-                offset: self.files.partial_len(&file.hash),
+                offset: self.files.partial_len(&file.hash, place),
             },
         )
         .await?;
         send.finish()?;
 
         let mut last = std::time::Instant::now();
-        let receiving = files::receive(&mut recv, &self.files, file, |have| {
+        let receiving = files::receive(&mut recv, &self.files, file, place, |have| {
             self.downloading
                 .lock()
                 .unwrap()
@@ -2011,11 +2160,11 @@ impl Inner {
         }
         let (mut send, mut recv) = conn.accept_bi().await?;
         let request = files::read_request(&mut recv).await?;
-        let path = (Some(&request.group) == self.group_id().as_ref()
+        let file = (Some(&request.group) == self.group_id().as_ref()
             && self.known_file(&request.hash).is_some())
-        .then(|| self.local_file(&request.hash))
+        .then(|| self.local(&request.hash))
         .flatten();
-        files::serve(&mut send, path.as_deref(), request.offset).await?;
+        files::serve(&mut send, file, request.offset).await?;
         tokio::time::timeout(Duration::from_secs(30), conn.closed())
             .await
             .ok();
@@ -2145,9 +2294,20 @@ impl Inner {
                 let _ = self.store.delete(&format!("read:{channel}"));
             }
         }
+        let mut ended = Vec::new();
+        for session in &state.ended_sessions {
+            for row in self.store.session_messages(session).unwrap_or_default() {
+                if let Body::Message { files, .. } = row.event.payload.body {
+                    unused.extend(files.into_iter().map(|f| f.hash));
+                }
+            }
+            if matches!(self.store.erase_session(session), Ok(true)) {
+                ended.push(session.clone());
+            }
+        }
         // Profile pictures download by themselves, also ones missed before a restart.
         for (author, file) in &state.avatars {
-            if self.local_file(&file.hash).is_none() {
+            if self.local(&file.hash).is_none() {
                 self.remember_file(file, author);
                 self.wanted.lock().unwrap().insert(file.hash.clone());
             }
@@ -2161,6 +2321,9 @@ impl Inner {
             }
         }
         self.forget_files(unused);
+        for session in ended {
+            self.emit(NodeEvent::SessionErased { session });
+        }
     }
 
     /// Writes, signs and stores a new event of ours, then sends it to everyone connected.
@@ -2176,13 +2339,30 @@ impl Inner {
         let is_message = matches!(body, Body::Message { .. });
         let about_message = body.target().is_some();
         let left = self.left_at(&group);
+        // Edits, deletions and pins go with their message.
+        let session = if is_message {
+            let state = self.state.lock().unwrap();
+            state.group.as_ref().and_then(|g| g.anonymous.clone())
+        } else {
+            body.target()
+                .and_then(|id| self.store.message(id).ok().flatten())
+                .and_then(|row| row.event.payload.session)
+        };
         let payload = Payload {
-            v: FORMAT_VERSION,
+            v: if session.is_some() {
+                ANONYMOUS_VERSION
+            } else {
+                FORMAT_VERSION
+            },
             author: self.me.clone(),
             seq: self.store.next_seq(&self.me)?.max(left.seq + 1),
-            ts: now_ms().max(ts + 1).max(left.ts + 1),
+            ts: match body {
+                Body::Anonymous { .. } => 0,
+                _ => now_ms().max(ts + 1).max(left.ts + 1),
+            },
             group,
             body,
+            session,
         };
         let event = SignedEvent::create(&self.secret, &payload).verify()?;
         self.store.insert(&event, now_ms())?;
@@ -2334,6 +2514,7 @@ impl Inner {
             mentions,
             edited,
             pinned,
+            session: p.session.clone(),
         })
     }
 
@@ -2417,18 +2598,25 @@ impl Inner {
             Body::Edit { message, .. } => self.is_deleted(&author, message),
             _ => false,
         };
-        let deleted = channel_gone || message_gone;
+        let session = event.payload.session.clone();
+        let session_ended = session.filter(|s| self.has_ended(s));
+        let deleted = channel_gone || message_gone || session_ended.is_some();
         // Something that's gone: keep only that the slot exists.
         let fresh = if deleted {
-            let slot = ErasedSlot {
-                author: author.clone(),
-                seq,
-                id: event.id.clone(),
-                channel: event.payload.body.channel().unwrap_or_default().to_string(),
-                message: match &event.payload.body {
-                    Body::Edit { message, .. } => Some(message.clone()),
-                    _ => None,
-                },
+            let slot = if let Some(session) = &session_ended {
+                ErasedSlot::anonymous(&author, seq, session)
+            } else {
+                ErasedSlot {
+                    author: author.clone(),
+                    seq,
+                    id: event.id.clone(),
+                    channel: event.payload.body.channel().unwrap_or_default().to_string(),
+                    message: match &event.payload.body {
+                        Body::Edit { message, .. } => Some(message.clone()),
+                        _ => None,
+                    },
+                    session: event.payload.session.clone(),
+                }
             };
             matches!(self.store.insert_erased(&slot, now_ms()), Ok(true))
         } else {
@@ -2447,8 +2635,12 @@ impl Inner {
         {
             let auto = self.file_settings.lock().unwrap().auto;
             for file in attached {
-                self.remember_file(file, &author);
-                if auto.wants(file) && self.local_file(&file.hash).is_none() {
+                if event.payload.session.is_some() {
+                    self.remember_secret(file, &author);
+                } else {
+                    self.remember_file(file, &author);
+                }
+                if auto.wants(file) && self.local(&file.hash).is_none() {
                     self.wanted.lock().unwrap().insert(file.hash.clone());
                 }
             }
@@ -2465,7 +2657,7 @@ impl Inner {
         } else {
             if let Body::Avatar { file: Some(file) } = &event.payload.body {
                 self.remember_file(file, &author);
-                if self.local_file(&file.hash).is_none() {
+                if self.local(&file.hash).is_none() {
                     self.wanted.lock().unwrap().insert(file.hash.clone());
                     self.retry_wanted();
                 }
@@ -2483,15 +2675,27 @@ impl Inner {
         self.retry_wanted();
     }
 
+    /// Whether an anonymity mode session is over.
+    fn has_ended(&self, session: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.ended_sessions.contains(session)
+    }
+
     /// Whether `author` deleted their message `id`.
     fn is_deleted(&self, author: &str, id: &str) -> bool {
         matches!(self.store.deletion(author, id), Ok(Some(_)))
     }
 
-    /// A peer tells us a slot was erased. Only believed for deleted channels
-    /// and for messages whose author signed a deletion, and a real event for
+    /// A peer tells us a slot was erased. Only believed for deleted channels,
+    /// anonymity mode sessions that are over, and messages whose author signed a deletion, and a real event for
     /// the same slot always wins over it.
     fn ingest_erased(&self, slot: ErasedSlot, from: &str) {
+        let ended = slot.session.as_ref().filter(|s| self.has_ended(s));
+        let session_ended = ended.is_some();
+        let slot = match ended {
+            Some(session) => ErasedSlot::anonymous(&slot.author, slot.seq, session),
+            None => slot,
+        };
         let channel_gone = self
             .state
             .lock()
@@ -2499,7 +2703,7 @@ impl Inner {
             .deleted_channels
             .contains(&slot.channel);
         let id = slot.message.as_ref().unwrap_or(&slot.id);
-        if !channel_gone && !self.is_deleted(&slot.author, id) {
+        if !session_ended && !channel_gone && !self.is_deleted(&slot.author, id) {
             return;
         }
         let fresh = matches!(self.store.insert_erased(&slot, now_ms()), Ok(true));
@@ -2568,6 +2772,8 @@ impl Inner {
     fn erase_group(&self) {
         let _ = self.store.wipe(&[TOMBSTONE, LEFT_AT]);
         self.wanted.lock().unwrap().clear();
+        self.secret_files.lock().unwrap().clear();
+        self.files.clear_memory();
         for hash in self.files.hashes() {
             self.files.remove(&hash);
         }
@@ -2999,6 +3205,17 @@ fn hang_up_soon(conns: Vec<Connection>, code: u32, why: &'static [u8]) {
             }
         });
     }
+}
+
+/// Whether a file of this size may be kept in memory, for anonymity mode.
+fn room_in_memory(files: &FileStore, name: &str, size: u64) -> anyhow::Result<()> {
+    if size > MAX_IN_MEMORY {
+        bail!("{name} is over 100 MB, too big for anonymity mode.");
+    }
+    if !files.memory_fits(size) {
+        bail!("There's no room left for {name}. Anonymity mode keeps up to 500 MB of files.");
+    }
+    Ok(())
 }
 
 /// Lower case and without accents, for searching.

@@ -179,12 +179,93 @@ export function customPalette(accent: string): Record<string, string> {
   };
 }
 
-export const ZOOM: Record<TextSize, number> = { small: 0.9, normal: 1, large: 1.15 };
+/** Every color of a theme, for anonymity mode to turn around. */
+const COLOR_VARS = [
+  ...Object.keys(customPalette("#000000")),
+  "--scanline",
+  "--hover-tint",
+  "--bevel-light",
+  "--bevel-dark",
+  "--login-shade",
+  "--navi-head-0",
+  "--navi-head-1",
+  "--xp-title",
+  "--xp-title-edge",
+  "--xp-title-ink",
+  "--xp-title-soft",
+  "--xp-pane",
+  "--xp-pane-edge",
+  "--xp-pane-soft",
+  "--xp-link",
+  "--xp-link-hover",
+  "--xp-window",
+  "--xp-button",
+  "--xp-field",
+];
 
-const CUSTOM_VARS = Object.keys(customPalette("#000000"));
+function hslToHex(h: number, s: number, l: number): string {
+  const v = l + s * Math.min(l, 1 - l);
+  return hsvToHex({ h, s: v ? 2 * (1 - l / v) : 0, v });
+}
+
+/** The color of this hue and saturation with a given luminance. */
+function withLuminance(h: number, s: number, wanted: number): string {
+  let [low, high] = [0, 1];
+  for (let i = 0; i < 12; i++) {
+    const mid = (low + high) / 2;
+    if (luminance(hslToHex(h, s, mid)) < wanted) low = mid;
+    else high = mid;
+  }
+  return hslToHex(h, s, (low + high) / 2);
+}
+
+function saturation(hex: string): number {
+  const [r, g, b] = hexToRgb(hex).map((c) => c / 255);
+  const [max, min] = [Math.max(r, g, b), Math.min(r, g, b)];
+  return max === min ? 0 : (max - min) / (1 - Math.abs(max + min - 1));
+}
+
+/**
+ * Anonymity mode's colors for a theme: its accent becomes the opposite color on
+ * the wheel (red for blues and cyans), and everything else follows, just as
+ * light as it was, so text stays readable.
+ */
+export function contrastColors(colors: Record<string, string>): Record<string, string> {
+  const signal = colors["--signal"];
+  const accent = hexToHsv(signal);
+  const blue = accent.h >= 160 && accent.h <= 250;
+  const target = accent.s < 0.15 || blue ? 355 : (accent.h + 180) % 360;
+  const turn = (hex: string) => {
+    // Neighboring hues come closer together, so it reads as one color.
+    const away = ((hexToHsv(hex).h - accent.h + 540) % 360) - 180;
+    return withLuminance((target + away * 0.25 + 360) % 360, saturation(hex), luminance(hex));
+  };
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(colors)) {
+    out[name] = value
+      // Builds shorten colors: #05e, #316ac512.
+      .replace(/#([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})\b/gi, (_, digits: string) => {
+        const full = digits.length < 6 ? [...digits].map((d) => d + d).join("") : digits;
+        return turn(`#${full.slice(0, 6)}`) + full.slice(6);
+      })
+      .replace(/hsl\((\d+) (\d+)% (\d+)%\)/g, (_, h, s, l) => turn(hslToHex(Number(h), Number(s) / 100, Number(l) / 100)))
+      .replace(/rgb\((\d+) (\d+) (\d+) \//g, (_, r, g, b) => {
+        const [x, y, z] = hexToRgb(turn(rgbToHex(Number(r), Number(g), Number(b))));
+        return `rgb(${x} ${y} ${z} /`;
+      });
+  }
+  // The accent is vivid: as light as before would make a pale red.
+  const vivid = luminance(hslToHex(target, 1, 0.62));
+  out["--signal"] = withLuminance(target, Math.max(saturation(signal), 0.85), Math.min(luminance(signal), vivid));
+  out["--on-signal"] = luminance(out["--signal"]) > 0.22 ? "#0a0a0c" : "#ffffff";
+  return out;
+}
+
+export const ZOOM: Record<TextSize, number> = { small: 0.9, normal: 1, large: 1.15 };
 
 // The current settings, for components that need them (not just CSS).
 let current: Appearance = DEFAULT_APPEARANCE;
+let anonymous = false;
 const listeners = new Set<() => void>();
 
 export function subscribeAppearance(listener: () => void): () => void {
@@ -208,11 +289,30 @@ export function applyAppearance(a: Appearance, root: HTMLElement = document.docu
   root.dataset.bg = a.background;
   root.dataset.login = a.login;
   root.style.setProperty("--bg-opacity", String((100 - a.fade) / 100));
+  for (const name of COLOR_VARS) root.style.removeProperty(name);
   if (a.theme === "custom") {
     for (const [name, value] of Object.entries(customPalette(a.custom))) root.style.setProperty(name, value);
-  } else {
-    for (const name of CUSTOM_VARS) root.style.removeProperty(name);
   }
+  root.toggleAttribute("data-anonymous", anonymous);
+  if (anonymous) {
+    const now = getComputedStyle(root);
+    const colors: Record<string, string> = {};
+    for (const name of COLOR_VARS) {
+      const value = now.getPropertyValue(name).trim();
+      if (value) colors[name] = value;
+    }
+    const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(colors["--signal"] ?? "");
+    if (short) colors["--signal"] = `#${short.slice(1).map((d) => d + d).join("")}`;
+    if (!/^#[0-9a-f]{6}$/i.test(colors["--signal"] ?? "")) return;
+    for (const [name, value] of Object.entries(contrastColors(colors))) root.style.setProperty(name, value);
+  }
+}
+
+/** Anonymity mode shows in contrasting colors, whatever the theme. */
+export function showAnonymous(on: boolean) {
+  if (on === anonymous) return;
+  anonymous = on;
+  applyAppearance(current);
 }
 
 /** Your picture, for behind the chat and the login screen. */

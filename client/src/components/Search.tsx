@@ -71,7 +71,7 @@ export function Search({
         .catch((err) => current && setNote(errorText(err)));
     const timer = setTimeout(run, 200);
     const stop = bridge.onEvent((e) => {
-      if (e.type === "removed" || e.type === "changed") run();
+      if (["removed", "changed", "session_erased"].includes(e.type)) run();
     });
     return () => {
       current = false;

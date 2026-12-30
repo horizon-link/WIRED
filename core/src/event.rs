@@ -15,6 +15,9 @@ use crate::files::{FileRef, MAX_FILES_PER_MESSAGE};
 
 /// Bumped only for changes older apps can't understand at all.
 pub const FORMAT_VERSION: u32 = 1;
+/// What's sent in anonymity mode. Apps from before it existed refuse this
+/// version, so they never keep something they wouldn't know to erase.
+pub const ANONYMOUS_VERSION: u32 = 2;
 
 pub const MAX_TEXT_CHARS: usize = 4000;
 /// A message can reply to this many others at once.
@@ -96,6 +99,12 @@ pub enum Body {
     },
     /// The owner erases the whole group on every member's computer.
     DeleteGroup,
+    /// The owner turns anonymity mode on or off. Turning it off erases
+    /// everything sent while it was on, on every member's computer. Its time is
+    /// always 0: when it happened isn't anyone's to keep.
+    Anonymous {
+        on: bool,
+    },
     /// The author's profile picture, or none to take it away. A small picture
     /// file that everyone downloads by itself. Older apps keep and pass it on.
     Avatar {
@@ -142,6 +151,7 @@ impl Body {
             Body::DeleteChannel { .. } => "delete_channel",
             Body::OrderChannels { .. } => "order_channels",
             Body::DeleteGroup => "delete_group",
+            Body::Anonymous { .. } => "anonymous",
             Body::Avatar { .. } => "avatar",
             Body::Edit { .. } => "edit",
             Body::Delete { .. } => "delete",
@@ -182,9 +192,14 @@ pub struct Payload {
     pub author: String,
     /// 1, 2, 3… per author. Lets peers see exactly what they're missing.
     pub seq: u64,
-    /// When the author wrote it, in unix milliseconds (their clock).
+    /// When the author wrote it, in unix milliseconds (their clock). 0 for
+    /// [`Body::Anonymous`].
     pub ts: i64,
     pub body: Body,
+    /// The anonymity mode session this is part of: the id of the event that
+    /// turned it on. Only messages and what's about them have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// What travels between peers and sits in the database.
@@ -275,7 +290,7 @@ fn within_limits(body: &Body) -> bool {
                 && f.size <= MAX_AVATAR_BYTES
                 && AVATAR_MIMES.contains(&f.mime.as_str())
         }),
-        Body::Invite { .. } | Body::DeleteGroup | Body::Unknown => true,
+        Body::Invite { .. } | Body::DeleteGroup | Body::Anonymous { .. } | Body::Unknown => true,
     }
 }
 
@@ -293,8 +308,22 @@ impl SignedEvent {
     pub fn verify(&self) -> Result<Event, EventError> {
         let payload: Payload =
             serde_json::from_str(&self.payload).map_err(|_| EventError::BadPayload)?;
-        if payload.v != FORMAT_VERSION {
+        let version = if payload.session.is_some() {
+            ANONYMOUS_VERSION
+        } else {
+            FORMAT_VERSION
+        };
+        if payload.v != version {
             return Err(EventError::Version(payload.v));
+        }
+        if let Some(session) = &payload.session {
+            let body = &payload.body;
+            if !matches!(body, Body::Message { .. }) && body.target().is_none() {
+                return Err(EventError::BadPayload);
+            }
+            if session.len() > 64 {
+                return Err(EventError::TooLong);
+            }
         }
         let author = parse_key(&payload.author).ok_or(EventError::BadAuthor)?;
         let sig_bytes: [u8; 64] = hex::decode(&self.sig)
@@ -327,6 +356,7 @@ mod tests {
             seq: 1,
             ts: 1_700_000_000_000,
             body,
+            session: None,
         }
     }
 

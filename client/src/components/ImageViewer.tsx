@@ -137,13 +137,15 @@ export function ImageViewer({ file, url, onClose }: { file: FileView; url: strin
         </span>
         <span className="viewer-actions">
           {note && <span className="viewer-note">{note}</span>}
-          <button
-            type="button"
-            className="ghost"
-            onClick={() => bridge.openFile(file.hash, file.name).catch((e) => setNote(errorText(e)))}
-          >
-            Open
-          </button>
+          {!file.in_memory && (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => bridge.openFile(file.hash, file.name).catch((e) => setNote(errorText(e)))}
+            >
+              Open
+            </button>
+          )}
           <button
             type="button"
             className="ghost"

@@ -8,6 +8,7 @@ anyhow = "1.0.105"
 base64 = "0.23.1"
 blake3 = { version = "1.8.9", features = ["mmap", "rayon"] }
 bytes = "1"
+chacha20 = { version = "0.10", features = ["cipher", "zeroize"] }
 hex = "0.4.3"
 iroh = "1.7.0"
 mime_guess = "2"
@@ -19,6 +20,12 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["full"] }
 tracing = "0.1.45"
 unicode-normalization = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Memory"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

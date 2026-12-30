@@ -1247,3 +1247,235 @@ async fn someone_removed_while_offline_finds_out_and_can_come_back() {
     })
     .await;
 }
+
+fn session(node: &Node) -> Option<String> {
+    node.status().group.and_then(|g| g.anonymous)
+}
+
+#[tokio::test]
+async fn anonymity_mode_erases_what_was_sent_in_it() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    let kept = a.send(&chat(&a), "ordinary before").unwrap();
+    assert!(b.set_anonymous(true).is_err(), "only the owner");
+    a.set_anonymous(true).unwrap();
+    until("b sees it's on", || session(&b).is_some()).await;
+    assert_eq!(session(&a), session(&b));
+
+    // Text, an edit, a pin, a deletion and a file, from both sides.
+    let first = a.send(&chat(&a), "whisper one").unwrap();
+    assert_eq!(first.session, session(&a));
+    a.edit_message(&first.id, "whisper changed").unwrap();
+    until("b has the edit", || {
+        texts(&b).contains(&"whisper changed".to_string())
+    })
+    .await;
+    b.pin_message(&first.id, true).unwrap();
+    let gone = b.send(&chat(&b), "whisper regret").unwrap();
+    b.delete_message(&gone.id).unwrap();
+    let sent = b.send_bytes(&chat(&b), "", "whisper.png", b"secret picture", &[]);
+    let hash = sent.unwrap().files[0].hash.clone();
+    until("a has the file", || a.file(&hash).is_some()).await;
+    // Pinning an ordinary message isn't part of it.
+    a.pin_message(&kept.id, true).unwrap();
+
+    a.set_anonymous(false).unwrap();
+    for node in [&a, &b] {
+        until("only the ordinary message is left", || {
+            session(node).is_none() && texts(node) == ["ordinary before"]
+        })
+        .await;
+        assert!(node.file(&hash).is_none());
+        until("its pin stays", || {
+            node.pinned(&chat(node)).unwrap().len() == 1
+        })
+        .await;
+    }
+    // Everyday chat goes on, also with what's still to sync.
+    b.send(&chat(&b), "ordinary after").unwrap();
+    until("a gets it", || {
+        texts(&a) == ["ordinary before", "ordinary after"]
+    })
+    .await;
+
+    // Someone new gets none of it, and doesn't miss anything either.
+    let dc = TempDir::new().unwrap();
+    let c = joins(&a, &dc, "mika").await;
+    until("c has the rest", || {
+        texts(&c) == ["ordinary before", "ordinary after"]
+    })
+    .await;
+
+    for (node, dir) in [(a, &da), (b, &db), (c, &dc)] {
+        node.shutdown().await;
+        for word in ["whisper", "secret picture", &first.id, &gone.id, &hash] {
+            assert!(!disk_contains(dir.path(), word), "{word} is still there");
+        }
+        // Nor when the mode was on, or when any of it was sent or arrived.
+        let mut checked = 0;
+        for file in walk(dir.path()) {
+            if file.extension().is_none_or(|e| e != "db") {
+                continue;
+            }
+            let db = rusqlite::Connection::open(&file).unwrap();
+            let mut rows = db
+                .prepare(
+                    "SELECT kind, ts, received_at, payload FROM events
+                     WHERE kind = 'anonymous' OR session IS NOT NULL",
+                )
+                .unwrap();
+            let rows = rows.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            });
+            for row in rows.unwrap() {
+                let (kind, ts, received_at, payload) = row.unwrap();
+                assert_eq!((ts, received_at), (0, 0), "{kind}");
+                assert!(payload.is_empty() || payload.contains("\"ts\":0,"));
+                checked += 1;
+            }
+        }
+        assert!(checked >= 4, "only {checked} rows");
+    }
+}
+
+#[tokio::test]
+async fn anonymity_mode_ending_reaches_someone_who_was_offline() {
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    a.set_anonymous(true).unwrap();
+    until("b sees it's on", || session(&b).is_some()).await;
+    a.send(&chat(&a), "whisper").unwrap();
+    until("b has it", || texts(&b) == ["whisper"]).await;
+
+    b.shutdown().await;
+    until("b is offline", || a.connected().is_empty()).await;
+    a.send(&chat(&a), "whisper two").unwrap();
+    a.set_anonymous(false).unwrap();
+    // A new session doesn't bring the old one back, or erase early.
+    a.set_anonymous(true).unwrap();
+    a.send(&chat(&a), "whisper three").unwrap();
+
+    let b = open(db.path()).await;
+    until("b catches up", || texts(&b) == ["whisper three"]).await;
+    assert_eq!(session(&a), session(&b));
+
+    // Written while offline, not knowing it's over: gone on both sides.
+    a.shutdown().await;
+    until("a is offline", || b.connected().is_empty()).await;
+    b.send(&chat(&b), "whisper four").unwrap();
+    let a = open(da.path()).await;
+    a.set_anonymous(false).unwrap();
+    assert!(texts(&a).is_empty());
+    until("b erases its own", || {
+        session(&b).is_none() && texts(&b).is_empty()
+    })
+    .await;
+    a.send(&chat(&a), "ordinary").unwrap();
+    until("b gets it", || texts(&b) == ["ordinary"]).await;
+    assert_eq!(texts(&a), ["ordinary"]);
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(!disk_contains(da.path(), "whisper") && !disk_contains(db.path(), "whisper"));
+}
+
+#[tokio::test]
+async fn files_sent_in_anonymity_mode_stay_off_disk() {
+    use wired_core::node::FileState;
+    let (da, db) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let (a, b) = pair(&da, &db).await;
+    a.set_anonymous(true).unwrap();
+    until("b sees it's on", || session(&b).is_some()).await;
+
+    // A small file auto-downloads into memory; both sides keep it there.
+    let picture = vec![7u8; 64 * 1024];
+    let sent = b
+        .send_bytes(&chat(&b), "secret shot", "shot.png", &picture, &[])
+        .unwrap();
+    let hash = sent.files[0].hash.clone();
+    until("a gets it", || {
+        file_state(&a, &hash) == Some(FileState::Ready)
+    })
+    .await;
+    // In memory for both, and nothing readable on disk.
+    for node in [&a, &b] {
+        assert!(node.file(&hash).is_some());
+        assert!(node.is_secret(&hash));
+        assert!(node.file_path(&hash).is_none(), "not on disk");
+    }
+    // Reading it back works (previews, copying).
+    let got = a.file(&hash).unwrap();
+    assert_eq!(got.size().unwrap(), picture.len() as u64);
+
+    let saved = TempDir::new().unwrap();
+    got.save(&saved.path().join("mine.png")).unwrap();
+    assert_eq!(
+        std::fs::read(saved.path().join("mine.png")).unwrap(),
+        picture
+    );
+
+    // One from disk goes to memory too, whatever its size, up to the limit.
+    let big = saved.path().join("big.bin");
+    wired_core::files::write_test_file(&big, 30 * 1024 * 1024, 9).unwrap();
+    let channel = chat(&a);
+    let sent = a.send_files(&channel, "", vec![big.clone()], &[]).await;
+    let big_hash = sent.unwrap().files[0].hash.clone();
+    until("b knows of it", || file_state(&b, &big_hash).is_some()).await;
+    b.download(&big_hash).unwrap();
+    until("b gets it", || {
+        file_state(&b, &big_hash) == Some(FileState::Ready)
+    })
+    .await;
+    std::fs::remove_file(&big).unwrap();
+    for node in [&a, &b] {
+        assert!(node.file(&big_hash).is_some() && node.file_path(&big_hash).is_none());
+        assert_eq!(std::fs::read_dir(node.files_dir()).unwrap().count(), 0);
+    }
+    let huge = std::fs::File::create(&big).unwrap();
+    huge.set_len(100 * 1024 * 1024 + 1).unwrap();
+    let refused = a.send_files(&channel, "", vec![big], &[]).await;
+    assert!(refused.unwrap_err().to_string().contains("over 100 MB"));
+
+    // Turning the mode off erases it from memory everywhere.
+    a.set_anonymous(false).unwrap();
+    for node in [&a, &b] {
+        until("gone", || {
+            node.file(&hash).is_none() && session(node).is_none()
+        })
+        .await;
+    }
+    a.shutdown().await;
+    b.shutdown().await;
+    assert!(!disk_contains(da.path(), "shot.png") && !disk_contains(db.path(), "shot.png"));
+    // The raw bytes never touched either disk.
+    for dir in [da.path(), db.path()] {
+        for entry in walk(dir) {
+            let bytes = std::fs::read(&entry).unwrap_or_default();
+            assert!(
+                !bytes.windows(16).any(|w| w == [7u8; 16]),
+                "file bytes found in {}",
+                entry.display()
+            );
+        }
+    }
+}
+
+/// Every file under `dir`, recursively.
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
+}

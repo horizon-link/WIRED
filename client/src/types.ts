@@ -2,6 +2,8 @@ export interface GroupInfo {
   id: string;
   name: string;
   created_by: string;
+  /** Anonymity mode's current session, while it's on. */
+  anonymous?: string | null;
 }
 
 export interface Status {
@@ -51,6 +53,8 @@ export interface Message {
   /** When its author last changed it, unix ms. */
   edited?: number | null;
   pinned?: boolean;
+  /** The anonymity mode session it was sent in. It's erased with it. */
+  session?: string | null;
 }
 
 /** A message being replied to, as a short quote. */
@@ -77,6 +81,8 @@ export interface FileView {
   have: number;
   /** A program or script: only offer to save it. */
   risky: boolean;
+  /** From anonymity mode: it stays in memory, and only saving puts it on disk. */
+  in_memory?: boolean;
   /** Set by the app when a download failed. */
   error?: string | null;
 }
@@ -138,6 +144,7 @@ export type NodeEvent =
   | { type: "message"; message: Message }
   | { type: "changed"; message: Message }
   | { type: "removed"; channel: string; id: string }
+  | { type: "session_erased"; session: string }
   | { type: "file"; hash: string; state: FileState; have: number; size: number; error: string | null }
   | { type: "group" }
   | { type: "channels" }

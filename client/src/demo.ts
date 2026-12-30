@@ -346,6 +346,15 @@ export function demoBridge(preset: string | null): Bridge {
         .sort((a, b) => b.ts - a.ts);
       return { messages: hits.slice(0, 50), more: hits.length > 50 };
     },
+    setAnonymous: async (on) => {
+      if (!status.group) return;
+      const session = status.group.anonymous;
+      status = { ...status, group: { ...status.group, anonymous: on ? `s${++seq}` : null } };
+      emit({ type: "group" });
+      if (on || !session) return;
+      for (let i = messages.length - 1; i >= 0; i--) if (messages[i].session === session) messages.splice(i, 1);
+      emit({ type: "session_erased", session });
+    },
     deleteGroup: async () => {
       status = { ...status, group: null, deleted_group: status.group?.name ?? null };
       channels = [];
@@ -363,7 +372,7 @@ export function demoBridge(preset: string | null): Bridge {
       return { messages: page, has_more: all.length > page.length, first_unread: firstUnread?.id ?? null };
     },
     send: async (channel, text, replies) => {
-      const m = withReplies(msg(channel, me, text, 0), replies);
+      const m = { ...withReplies(msg(channel, me, text, 0), replies), session: status.group?.anonymous };
       messages.push(m);
       read[channel] = seq;
       emit({ type: "message", message: m });

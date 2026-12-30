@@ -144,7 +144,7 @@ export function Shell({ bridge, status }: Props) {
       }
       if (event.type === "removed") {
         const { channel, id } = event;
-        notices.drop(id);
+        notices.drop((m) => m.id === id);
         loadPins(channel);
         loadUnread();
         setEditingMessage((open) => (open === id ? null : open));
@@ -153,6 +153,14 @@ export function Shell({ bridge, status }: Props) {
             ? { ...all, [channel]: all[channel].filter((m) => m.id !== id) }
             : all,
         );
+      }
+      if (event.type === "session_erased") {
+        const gone = (m: Message) => m.session === event.session;
+        notices.drop(gone);
+        setPins((all) => all.filter((m) => !gone(m)));
+        setDeleting((open) => (open && gone(open) ? null : open));
+        setReplying((all) => Object.fromEntries(Object.entries(all).map(([c, list]) => [c, list.filter((m) => !gone(m))])));
+        loadUnread();
       }
     });
     const openChannel = bridge.onOpenChannel((id) => {
@@ -417,7 +425,11 @@ export function Shell({ bridge, status }: Props) {
     if (!activeId) return;
     const fits = files.filter((file) => {
       if (file.size <= MAX_IN_MEMORY) return true;
-      say(`${file.name} is big. Use the + button to send it, so it doesn't have to fit in memory.`);
+      say(
+        status.group?.anonymous
+          ? `${file.name} is over 100 MB, too big for anonymity mode.`
+          : `${file.name} is big. Use the + button to send it, so it doesn't have to fit in memory.`,
+      );
       return false;
     });
     offerFiles(activeId, fits);
@@ -811,6 +823,13 @@ export function Shell({ bridge, status }: Props) {
                   <Pins key={active.id} pins={pins} onUnpin={messageActions.onPin} onGoTo={goTo} />
                 </header>
 
+                {status.group?.anonymous && (
+                  <div className="banner calm" role="status">
+                    Anonymity mode is on. What's sent now is erased for everyone when {me?.creator ? "you turn" : "the owner turns"}{" "}
+                    it off.
+                  </div>
+                )}
+
                 {onlineOthers.length === 0 && others.length > 0 && (
                   <div className="banner calm" role="status">
                     Nobody's online. Your messages will go out when someone comes back.
@@ -913,7 +932,7 @@ export function Shell({ bridge, status }: Props) {
             <SettingsDialog
               bridge={bridge}
               known={update}
-              ownedGroup={me?.creator ? (status.group?.name ?? null) : null}
+              ownedGroup={me?.creator ? status.group : null}
               inCall={!!voice.channel}
               onBackup={() => setDialog("backup")}
               onClose={() => setDialog(null)}

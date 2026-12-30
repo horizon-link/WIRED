@@ -995,6 +995,11 @@ textarea.invite-code {
 }
 
 
+/* what goes away when anonymity mode ends */
+.row.anonymous {
+  box-shadow: inset 2px 0 color-mix(in srgb, var(--signal) 55%, transparent);
+}
+
 .banner.calm {
   background: color-mix(in srgb, var(--signal) 5%, transparent);
   border-bottom: 1px solid var(--line);

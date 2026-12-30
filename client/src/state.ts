@@ -125,6 +125,23 @@ function withRemoved(state: ChatState, channel: string, id: string): ChatState {
   return { ...state, messages: { ...state.messages, [channel]: next } };
 }
 
+/** Anonymity mode ended: everything sent in it goes, in every channel. */
+function withSessionErased(state: ChatState, session: string): ChatState {
+  const messages = { ...state.messages };
+  for (const [channel, list] of Object.entries(messages)) {
+    const gone = new Set(list.filter((m) => m.session === session).map((m) => m.id));
+    if (gone.size === 0) continue;
+    messages[channel] = list
+      .filter((m) => !gone.has(m.id))
+      .map((m) =>
+        m.replies?.some((r) => gone.has(r.id))
+          ? { ...m, replies: m.replies.map((r) => (gone.has(r.id) ? { id: r.id, author: null, text: "", files: 0 } : r)) }
+          : m,
+      );
+  }
+  return { ...state, messages };
+}
+
 export function reducer(state: ChatState, action: Action): ChatState {
   switch (action.type) {
     case "status":
@@ -193,6 +210,7 @@ export function reducer(state: ChatState, action: Action): ChatState {
       if (action.event.type === "file") return withFile(state, action.event);
       if (action.event.type === "changed") return withChanged(state, action.event.message);
       if (action.event.type === "removed") return withRemoved(state, action.event.channel, action.event.id);
+      if (action.event.type === "session_erased") return withSessionErased(state, action.event.session);
       if (action.event.type !== "message") return state;
       const m = action.event.message;
       const list = state.messages[m.channel];

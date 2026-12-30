@@ -19,7 +19,8 @@ function useFileUrl(file: FileView, media: boolean): string | null {
   useEffect(() => {
     if (file.state !== "ready" || url) return;
     let live = true;
-    // Videos and audio play from a local media server; pictures load directly.
+    // Videos, audio and what's only in memory come from a local media server;
+    // other pictures load directly.
     const get = media ? bridge.mediaUrl(file.hash, file.mime) : bridge.fileUrl(file.hash);
     get.then((u) => {
       if (u) urls.set(key, u);
@@ -34,7 +35,7 @@ function useFileUrl(file: FileView, media: boolean): string | null {
 
 export function Attachment({ file }: { file: FileView }) {
   const kind = fileKind(file);
-  const url = useFileUrl(file, kind === "video" || kind === "audio");
+  const url = useFileUrl(file, kind === "video" || kind === "audio" || Boolean(file.in_memory));
   const [broken, setBroken] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const ready = file.state === "ready";
@@ -220,7 +221,7 @@ function FileActions({
   const fail = (err: unknown) => onError?.(errorText(err));
   return (
     <span className={`file-buttons${small ? " small" : ""}`}>
-      {!file.risky && (
+      {!file.risky && !file.in_memory && (
         <button type="button" className="ghost" onClick={() => bridge.openFile(file.hash, file.name).catch(fail)}>
           Open
         </button>

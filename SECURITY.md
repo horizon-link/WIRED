@@ -18,14 +18,23 @@ with the others. This page says plainly what that protects and what it doesn't.
   Only a hash of it is written into the group's history, so reading the
   history doesn't let anyone join. Every device checks joins with the same
   rules, so nobody has to be trusted to decide.
-- **Roles are checked by everyone.** Only the group's owner can make admins
-  or delete the group, and only the owner and admins can change channels or
+- **Roles are checked by everyone.** Only the group's owner can make admins,
+  change anonymity mode or delete the group, and only the owner and admins can change channels or
   remove people.
   Every device applies these rules to the signed history, so a member can't
   grant themselves more.
 - **Deleting erases.** When a channel or the group is deleted, each member's
   app overwrites those messages in its database as soon as it hears about it,
   including members who were offline at the time.
+- **Anonymity mode stays in memory.** What's sent while it's on is never
+  written to disk, and is erased for everyone when the owner turns it off.
+  Closing WIRED erases your own copy. In memory, messages and files are encrypted with a key made
+  fresh each run and locked out of swap. The disk only notes that a member
+  sent something, not what, when or where, and that the mode was used, not
+  when. It doesn't hide who wrote something
+  while it's on, and it can't take back what someone saved or copied.
+- **Memory stays off the disk.** WIRED turns crash dumps off for itself and
+  its window. On Linux with systemd, it also runs without swap.
 - **Removing someone cuts them off.** Members' apps stop talking to them,
   their old invites stop working, and their own app erases the group. It
   can't take back what they already copied elsewhere.

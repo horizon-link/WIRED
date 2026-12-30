@@ -256,6 +256,8 @@
   --sky-bottom: #1d1925;
   --bevel-light: #6d6083;
   --bevel-dark: #0f0c14;
+  --navi-head-1: #2a2434;
+  --navi-head-0: #3d2f5c;
 }
 
 [data-theme="navi"] .primary,
@@ -282,7 +284,7 @@
 
 [data-theme="navi"] .room-head,
 [data-theme="navi"] .rail-head {
-  background: linear-gradient(to right, #3d2f5c, #2a2434 70%);
+  background: linear-gradient(to right, var(--navi-head-0), var(--navi-head-1) 70%);
 }
 
 /* --- theme: Windows XP style (recreated in CSS, no Microsoft artwork) --------- */
@@ -312,6 +314,16 @@
   --sky-bottom: transparent;
   --xp-title: linear-gradient(to bottom, #0a97ff 0%, #0058ee 8%, #0054e8 40%, #0066ff 88%, #0058ee 95%, #003dd7 100%);
   --xp-pane: linear-gradient(to bottom, #7ba2e7, #6375d6);
+  --xp-title-edge: #003dd7;
+  --xp-title-ink: #0f1089;
+  --xp-title-soft: #c8d8ff;
+  --xp-pane-edge: #3d58b8;
+  --xp-pane-soft: #d6dff7;
+  --xp-link: #215dc6;
+  --xp-link-hover: #428eff;
+  --xp-window: #0058ee;
+  --xp-button: #c6d3f7;
+  --xp-field: #7f9db9;
   color-scheme: light;
 }
 
@@ -323,7 +335,7 @@
 [data-theme="xp"] .room-head,
 [data-theme="xp"] .rail-head {
   background: var(--xp-title);
-  border-bottom: 1px solid #003dd7;
+  border-bottom: 1px solid var(--xp-title-edge);
   min-height: 0;
   padding-top: 8px;
   padding-bottom: 8px;
@@ -336,18 +348,18 @@
   font-weight: bold;
   letter-spacing: 0;
   color: #fff;
-  text-shadow: 1px 1px 0 #0f1089;
+  text-shadow: 1px 1px 0 var(--xp-title-ink);
 }
 
 [data-theme="xp"] .room-head .hash {
-  color: #c8d8ff;
+  color: var(--xp-title-soft);
 }
 
 /* side panes, like the task pane in folders */
 [data-theme="xp"] .rail,
 [data-theme="xp"] .present {
   background: var(--xp-pane);
-  border-color: #3d58b8;
+  border-color: var(--xp-pane-edge);
 }
 
 [data-theme="xp"] .rail-title,
@@ -358,7 +370,7 @@
 
 [data-theme="xp"] .channel-list,
 [data-theme="xp"] .member-list {
-  background: #d6dff7;
+  background: var(--xp-pane-soft);
   border: 1px solid #fff;
   border-radius: 3px;
   margin: 0 10px;
@@ -370,12 +382,12 @@
 }
 
 [data-theme="xp"] .channel {
-  color: #215dc6;
+  color: var(--xp-link);
 }
 
 [data-theme="xp"] .channel:hover {
   background: transparent;
-  color: #428eff;
+  color: var(--xp-link-hover);
   text-decoration: underline;
 }
 
@@ -387,7 +399,7 @@
 }
 
 [data-theme="xp"] .channel.active .hash {
-  color: #c8d8ff;
+  color: var(--xp-title-soft);
 }
 
 [data-theme="xp"] .member,
@@ -397,13 +409,13 @@
 
 
 [data-theme="xp"] .me {
-  background: #d6dff7;
+  background: var(--xp-pane-soft);
   border-top: 1px solid #fff;
 }
 
 [data-theme="xp"] .me-name,
 [data-theme="xp"] .icon-button {
-  color: #215dc6;
+  color: var(--xp-link);
 }
 
 [data-theme="xp"] .room {
@@ -441,9 +453,9 @@
 }
 
 [data-theme="xp"] .rail .ghost {
-  background: linear-gradient(to bottom, #ffffff, #c6d3f7);
+  background: linear-gradient(to bottom, #ffffff, var(--xp-button));
   border-color: #fff;
-  color: #215dc6;
+  color: var(--xp-link);
 }
 
 /* text fields */
@@ -451,7 +463,7 @@
 [data-theme="xp"] textarea,
 [data-theme="xp"] .composer {
   background: #fff;
-  border: 1px solid #7f9db9;
+  border: 1px solid var(--xp-field);
   border-radius: 0;
 }
 
@@ -467,7 +479,7 @@
 /* dialogs become windows */
 [data-theme="xp"] .dialog {
   background: var(--panel);
-  border: 3px solid #0058ee;
+  border: 3px solid var(--xp-window);
   border-top: none;
   border-radius: 8px 8px 0 0;
 }
@@ -479,7 +491,7 @@
   color: #fff;
   font-size: 13px;
   font-weight: bold;
-  text-shadow: 1px 1px 0 #0f1089;
+  text-shadow: 1px 1px 0 var(--xp-title-ink);
 }
 
 /* first screen: a blue welcome screen */

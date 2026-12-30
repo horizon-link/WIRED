@@ -1,8 +1,14 @@
 //! Local storage. Each device keeps its own full copy of the group's events.
 //!
-//! Erasing (a deleted message, channel or group) wipes an event's content but,
+//! Erasing (a deleted message, channel or group, or what was sent in anonymity
+//! mode) wipes an event's content but,
 //! except for groups, keeps a stub with its author and number. The stub tells peers
 //! "this slot is gone on purpose", so they don't keep asking for it.
+//!
+//! What's sent in anonymity mode is never written to disk. It lives in a second
+//! database that only exists in memory (`ram`), and the one on disk gets a blank
+//! slot with just the author and number, so numbering survives a restart.
+//! Reading goes through `log`, which shows both as one.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -10,12 +16,13 @@ use std::{
     sync::Mutex,
 };
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params, types::ValueRef};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     event::{Body, Event, Payload, SignedEvent},
     files::FileRef,
+    sealed::Sealed,
 };
 
 pub struct Store {
@@ -42,6 +49,24 @@ pub struct ErasedSlot {
     /// For an erased edit: the message it changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The anonymity mode session it was sent in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl ErasedSlot {
+    /// The slot of something sent in anonymity mode. Keeps nothing about it:
+    /// not the channel, and not the real id, which is a hash of the content.
+    pub fn anonymous(author: &str, seq: u64, session: &str) -> Self {
+        Self {
+            author: author.into(),
+            seq,
+            id: format!("{ERASED}:{author}:{seq}"),
+            channel: String::new(),
+            message: None,
+            session: Some(session.into()),
+        }
+    }
 }
 
 /// What we send a peer for one slot of an author's events.
@@ -52,6 +77,37 @@ pub enum Outgoing {
 }
 
 const ERASED: &str = "erased";
+/// A blank slot on disk for something that's only in memory.
+const IN_RAM: &str = "ram";
+
+/// Both databases as one. Blank slots without their content are left out.
+const LOG: &str = "
+    PRAGMA temp_store = MEMORY;
+    ATTACH DATABASE ':memory:' AS ram;
+    PRAGMA ram.secure_delete = ON;
+    CREATE TABLE ram.events (
+        rid         INTEGER PRIMARY KEY,
+        id          TEXT    NOT NULL UNIQUE,
+        author      TEXT    NOT NULL,
+        seq         INTEGER NOT NULL,
+        ts          INTEGER NOT NULL,
+        kind        TEXT    NOT NULL,
+        channel     TEXT,
+        payload     TEXT    NOT NULL,
+        sig         TEXT    NOT NULL,
+        received_at INTEGER NOT NULL,
+        target      TEXT,
+        session     TEXT,
+        UNIQUE (author, seq)
+    );
+    CREATE INDEX ram.ram_channel ON events (channel, ts);
+    CREATE INDEX ram.ram_target ON events (target, kind);
+    CREATE TEMP VIEW log AS
+        SELECT rid, id, author, seq, ts, kind, channel, payload, sig, received_at, target, session
+        FROM main.events WHERE kind != 'ram'
+        UNION ALL
+        SELECT rid, id, author, seq, ts, kind, channel, payload, sig, received_at, target, session
+        FROM ram.events;";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -62,6 +118,98 @@ pub enum StoreError {
 }
 
 const SCHEMA_VERSION: i64 = 1;
+
+/// An event's text: as it is on disk, encrypted in memory.
+enum Kept<'a> {
+    Plain(&'a str),
+    Sealed(&'a str),
+}
+
+impl rusqlite::ToSql for Kept<'_> {
+    fn to_sql(&self, a: rusqlite::types::Assign) -> rusqlite::Result<()> {
+        match self {
+            Kept::Plain(text) => a.assign_transient_text(text),
+            Kept::Sealed(text) => a.assign_transient_blob(Sealed::new(text.as_bytes()).to_blob()),
+        }
+    }
+}
+
+/// Reads an event's text from either database.
+fn payload(row: &rusqlite::Row, column: usize) -> rusqlite::Result<String> {
+    match row.get_ref(column)? {
+        ValueRef::Blob(blob) => Ok(Sealed::open_blob(blob)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default()),
+        _ => row.get(column),
+    }
+}
+
+/// A row for either database.
+struct Row<'a> {
+    id: &'a str,
+    author: &'a str,
+    seq: u64,
+    ts: i64,
+    kind: &'a str,
+    channel: Option<&'a str>,
+    payload: Kept<'a>,
+    sig: &'a str,
+    received_at: i64,
+    target: Option<&'a str>,
+    session: Option<&'a str>,
+}
+
+impl Row<'_> {
+    fn insert_into(
+        &self,
+        db: &Connection,
+        table: &str,
+        rid: Option<i64>,
+    ) -> rusqlite::Result<usize> {
+        db.prepare_cached(&format!(
+            "INSERT OR IGNORE INTO {table}.events (rid, id, author, seq, ts, kind, channel, payload, sig, received_at, target, session)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        ))?
+        .execute(params![
+            rid,
+            self.id,
+            self.author,
+            self.seq as i64,
+            self.ts,
+            self.kind,
+            self.channel,
+            self.payload,
+            self.sig,
+            self.received_at,
+            self.target,
+            self.session,
+        ])
+    }
+
+    /// Keeps it in memory, and only a blank slot on disk. Coming back after a
+    /// restart it gets its old arrival number, so what you had seen stays seen.
+    fn insert_in_ram(&self, db: &Connection) -> Result<bool, StoreError> {
+        let blank = ErasedSlot::anonymous(self.author, self.seq, self.session.unwrap_or_default());
+        let blank = Row {
+            id: &blank.id,
+            ts: 0,
+            kind: IN_RAM,
+            channel: None,
+            payload: Kept::Plain(""),
+            sig: "",
+            received_at: 0,
+            target: None,
+            ..*self
+        };
+        blank.insert_into(db, "main", None)?;
+        let rid = db.query_row(
+            "SELECT rid FROM main.events WHERE author = ?1 AND seq = ?2",
+            params![self.author, self.seq as i64],
+            |r| r.get(0),
+        )?;
+        Ok(self.insert_into(db, "ram", Some(rid))? > 0)
+    }
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
@@ -100,13 +248,21 @@ impl Store {
         if !has_target {
             conn.execute("ALTER TABLE events ADD COLUMN target TEXT", [])?;
         }
-        conn.execute(
-            "CREATE INDEX IF NOT EXISTS events_target ON events (target, kind)",
-            [],
+        // Added in 0.16: the anonymity mode session it was sent in.
+        let has_session = conn
+            .prepare("SELECT 1 FROM pragma_table_info('events') WHERE name = 'session'")?
+            .exists([])?;
+        if !has_session {
+            conn.execute("ALTER TABLE events ADD COLUMN session TEXT", [])?;
+        }
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS events_target ON events (target, kind);
+             CREATE INDEX IF NOT EXISTS events_session ON events (session);",
         )?;
         Self::learn_new_kinds(&conn)?;
         Self::apply_deletions(&conn)?;
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        conn.execute_batch(LOG)?;
         Ok(Self {
             db: Mutex::new(conn),
         })
@@ -135,6 +291,9 @@ impl Store {
                     "UPDATE events SET kind = ?2, channel = ?3, target = ?4 WHERE rid = ?1",
                     params![rid, body.kind(), body.channel(), body.target()],
                 )?;
+                if matches!(body, Body::Anonymous { .. }) {
+                    conn.execute("UPDATE events SET received_at = 0 WHERE rid = ?1", [rid])?;
+                }
             }
         }
         Ok(())
@@ -157,11 +316,32 @@ impl Store {
 
     /// Stores a verified event. `Ok(false)` if we already had it.
     pub fn insert(&self, event: &Event, received_at: i64) -> Result<bool, StoreError> {
-        let db = self.db.lock().unwrap();
         let p = &event.payload;
+        // When anonymity mode was turned on or off isn't kept, from either end.
+        let received_at = match p.body {
+            Body::Anonymous { .. } => 0,
+            _ => received_at,
+        };
+        let row = Row {
+            id: &event.id,
+            author: &p.author,
+            seq: p.seq,
+            ts: p.ts,
+            kind: p.body.kind(),
+            channel: p.body.channel(),
+            payload: match p.session {
+                Some(_) => Kept::Sealed(&event.signed.payload),
+                None => Kept::Plain(&event.signed.payload),
+            },
+            sig: &event.signed.sig,
+            received_at,
+            target: p.body.target(),
+            session: p.session.as_deref(),
+        };
+        let db = self.db.lock().unwrap();
         let existing: Option<(String, String)> = db
             .query_row(
-                "SELECT id, kind FROM events WHERE author = ?1 AND seq = ?2",
+                "SELECT id, kind FROM log WHERE author = ?1 AND seq = ?2",
                 params![p.author, p.seq as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -170,86 +350,118 @@ impl Store {
             Some((id, _)) if id == event.id => return Ok(false),
             // A stub someone made up for a slot that holds a real event.
             Some((_, kind)) if kind == ERASED => {
-                db.execute(
-                    "DELETE FROM events WHERE author = ?1 AND seq = ?2",
-                    params![p.author, p.seq as i64],
-                )?;
+                for table in ["main", "ram"] {
+                    db.execute(
+                        &format!("DELETE FROM {table}.events WHERE author = ?1 AND seq = ?2"),
+                        params![p.author, p.seq as i64],
+                    )?;
+                }
             }
             Some(_) => return Err(StoreError::Conflict),
             None => {}
         }
-        db.execute(
-            "INSERT INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at, target)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-            params![
-                event.id,
-                p.author,
-                p.seq as i64,
-                p.ts,
-                p.body.kind(),
-                p.body.channel(),
-                event.signed.payload,
-                event.signed.sig,
-                received_at,
-                p.body.target(),
-            ],
-        )?;
+        if row.session.is_some() {
+            return row.insert_in_ram(&db);
+        }
+        row.insert_into(&db, "main", None)?;
         Ok(true)
     }
 
     /// Records an erased slot. `Ok(false)` if the slot was already filled.
     pub fn insert_erased(&self, slot: &ErasedSlot, received_at: i64) -> Result<bool, StoreError> {
         let db = self.db.lock().unwrap();
-        let added = db.execute(
-            "INSERT OR IGNORE INTO events (id, author, seq, ts, kind, channel, payload, sig, received_at, target)
-             VALUES (?1, ?2, ?3, 0, ?4, ?5, '', '', ?6, ?7)",
-            params![
-                slot.id,
-                slot.author,
-                slot.seq as i64,
-                ERASED,
-                slot.channel,
-                received_at,
-                slot.message,
-            ],
-        )?;
-        Ok(added > 0)
+        let taken = db
+            .prepare_cached("SELECT 1 FROM log WHERE author = ?1 AND seq = ?2")?
+            .exists(params![slot.author, slot.seq as i64])?;
+        if taken {
+            return Ok(false);
+        }
+        // From anonymity mode: it doesn't say when it got here either.
+        let scrubbed = slot.id.starts_with(ERASED);
+        let row = Row {
+            id: &slot.id,
+            author: &slot.author,
+            seq: slot.seq,
+            ts: 0,
+            kind: ERASED,
+            channel: Some(&slot.channel),
+            payload: Kept::Plain(""),
+            sig: "",
+            received_at: if scrubbed { 0 } else { received_at },
+            target: slot.message.as_deref(),
+            session: slot.session.as_deref(),
+        };
+        // Deleted by its author while the mode is still on: its id is a hash of
+        // what it said, so that stays in memory too.
+        if slot.session.is_some() && !scrubbed {
+            return row.insert_in_ram(&db);
+        }
+        Ok(row.insert_into(&db, "main", None)? > 0)
     }
 
     /// Wipes everything written in `channel`. Returns how many events it erased.
     pub fn erase_channel(&self, channel: &str) -> Result<usize, StoreError> {
-        let db = self.db.lock().unwrap();
-        let n = db.execute(
-            "UPDATE events SET kind = ?1, payload = '', sig = ''
-             WHERE channel = ?2
+        self.erase(
+            "channel = ?2
              AND kind IN ('message', 'channel', 'rename_channel', 'edit', 'delete', 'pin')",
             params![ERASED, channel],
-        )?;
-        if n > 0 {
-            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        }
-        Ok(n)
+        )
     }
 
     /// Wipes a message `author` wrote and its edits. Returns whether there was any.
     pub fn erase_message(&self, author: &str, id: &str) -> Result<bool, StoreError> {
-        let db = self.db.lock().unwrap();
-        let n = db.execute(
-            "UPDATE events SET kind = ?1, payload = '', sig = ''
-             WHERE author = ?2 AND ((id = ?3 AND kind = 'message') OR (target = ?3 AND kind = 'edit'))",
+        let n = self.erase(
+            "author = ?2 AND ((id = ?3 AND kind = 'message') OR (target = ?3 AND kind = 'edit'))",
             params![ERASED, author, id],
         )?;
-        if n > 0 {
-            db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-        }
         Ok(n > 0)
+    }
+
+    /// Wipes the content of what matches, on disk and in memory.
+    fn erase(&self, which: &str, args: &[&dyn rusqlite::ToSql]) -> Result<usize, StoreError> {
+        let db = self.db.lock().unwrap();
+        let mut total = 0;
+        for table in ["main", "ram"] {
+            let n = db.execute(
+                &format!(
+                    "UPDATE {table}.events SET kind = ?1, payload = '', sig = '' WHERE {which}"
+                ),
+                args,
+            )?;
+            if n > 0 && table == "main" {
+                db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+            }
+            total += n;
+        }
+        Ok(total)
+    }
+
+    /// Forgets everything sent in an anonymity mode session. Its blank slots
+    /// now count as erased. Returns whether there was any.
+    pub fn erase_session(&self, session: &str) -> Result<bool, StoreError> {
+        let db = self.db.lock().unwrap();
+        db.execute("DELETE FROM ram.events WHERE session = ?1", [session])?;
+        let n = db.execute(
+            "UPDATE main.events SET kind = ?1, channel = '' WHERE session = ?2 AND kind = ?3",
+            params![ERASED, session, IN_RAM],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Messages sent in an anonymity mode session.
+    pub fn session_messages(&self, session: &str) -> Result<Vec<StoredEvent>, StoreError> {
+        self.load(
+            "SELECT rid, payload, sig, received_at FROM log
+             WHERE session = ?1 AND kind = 'message'",
+            params![session],
+        )
     }
 
     /// The author's own signed deletion of one of their messages, if there is one.
     pub fn deletion(&self, author: &str, id: &str) -> Result<Option<StoredEvent>, StoreError> {
         Ok(self
             .load(
-                "SELECT rid, payload, sig, received_at FROM events
+                "SELECT rid, payload, sig, received_at FROM log
                  WHERE target = ?1 AND kind = 'delete' AND author = ?2 LIMIT 1",
                 params![id, author],
             )?
@@ -262,7 +474,7 @@ impl Store {
         // everything the author ever wrote.
         Ok(self
             .load(
-                "SELECT rid, payload, sig, received_at FROM events
+                "SELECT rid, payload, sig, received_at FROM log
                  WHERE target = ?1 AND kind = 'edit' AND author = ?2 ORDER BY +seq DESC LIMIT 1",
                 params![id, author],
             )?
@@ -272,7 +484,7 @@ impl Store {
     /// Pins and unpins of one message, oldest first.
     pub fn pins_of(&self, id: &str) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
-            "SELECT rid, payload, sig, received_at FROM events
+            "SELECT rid, payload, sig, received_at FROM log
              WHERE target = ?1 AND kind = 'pin' ORDER BY ts, id",
             params![id],
         )
@@ -281,7 +493,7 @@ impl Store {
     /// Pins and unpins in a channel, oldest first.
     pub fn pins_in(&self, channel: &str) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
-            "SELECT rid, payload, sig, received_at FROM events
+            "SELECT rid, payload, sig, received_at FROM log
              WHERE channel = ?1 AND kind = 'pin' ORDER BY ts, id",
             params![channel],
         )
@@ -290,7 +502,7 @@ impl Store {
     /// Erases every event and setting, except the keys starting with `keep`.
     pub fn wipe(&self, keep: &[&str]) -> Result<(), StoreError> {
         let db = self.db.lock().unwrap();
-        db.execute("DELETE FROM events", [])?;
+        db.execute_batch("DELETE FROM main.events; DELETE FROM ram.events;")?;
         let keys: Vec<String> = db
             .prepare("SELECT k FROM kv")?
             .query_map([], |r| r.get(0))?
@@ -300,14 +512,14 @@ impl Store {
                 db.execute("DELETE FROM kv WHERE k = ?1", [key])?;
             }
         }
-        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM main;")?;
         Ok(())
     }
 
     pub fn next_seq(&self, author: &str) -> Result<u64, StoreError> {
         let db = self.db.lock().unwrap();
         let max: Option<i64> = db.query_row(
-            "SELECT MAX(seq) FROM events WHERE author = ?1",
+            "SELECT MAX(seq) FROM main.events WHERE author = ?1",
             [author],
             |r| r.get(0),
         )?;
@@ -318,7 +530,7 @@ impl Store {
     /// Two peers compare these to work out what the other is missing.
     pub fn version_vector(&self) -> Result<BTreeMap<String, u64>, StoreError> {
         let db = self.db.lock().unwrap();
-        let mut stmt = db.prepare("SELECT author, seq FROM events ORDER BY author, seq")?;
+        let mut stmt = db.prepare("SELECT author, seq FROM log ORDER BY author, seq")?;
         let mut vector = BTreeMap::new();
         let rows = stmt.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
@@ -342,7 +554,7 @@ impl Store {
     ) -> Result<Vec<(u64, Outgoing)>, StoreError> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare(
-            "SELECT seq, kind, id, channel, payload, sig, target FROM events
+            "SELECT seq, kind, id, channel, payload, sig, target, session FROM log
              WHERE author = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![author, after as i64, limit as i64], |r| {
@@ -354,10 +566,11 @@ impl Store {
                     id: r.get(2)?,
                     channel: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     message: r.get(6)?,
+                    session: r.get(7)?,
                 })
             } else {
                 Outgoing::Event(SignedEvent {
-                    payload: r.get(4)?,
+                    payload: payload(r, 4)?,
                     sig: r.get(5)?,
                 })
             };
@@ -373,7 +586,7 @@ impl Store {
             Ok((
                 r.get::<_, i64>(0)?,
                 SignedEvent {
-                    payload: r.get(1)?,
+                    payload: payload(r, 1)?,
                     sig: r.get(2)?,
                 },
                 r.get::<_, i64>(3)?,
@@ -398,7 +611,7 @@ impl Store {
     /// state is built from.
     pub fn control_events(&self) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
-            "SELECT rid, payload, sig, received_at FROM events WHERE kind NOT IN ('message', 'erased', 'edit', 'delete', 'pin') ORDER BY ts, id",
+            "SELECT rid, payload, sig, received_at FROM main.events WHERE kind NOT IN ('message', 'erased', 'ram', 'edit', 'delete', 'pin') ORDER BY ts, id",
             [],
         )
     }
@@ -407,7 +620,7 @@ impl Store {
     pub fn message(&self, id: &str) -> Result<Option<StoredEvent>, StoreError> {
         Ok(self
             .load(
-                "SELECT rid, payload, sig, received_at FROM events WHERE id = ?1 AND kind = 'message'",
+                "SELECT rid, payload, sig, received_at FROM log WHERE id = ?1 AND kind = 'message'",
                 params![id],
             )?
             .pop())
@@ -422,31 +635,27 @@ impl Store {
         wanted: impl Fn(&str, &[FileRef]) -> bool,
     ) -> Result<Vec<String>, StoreError> {
         let db = self.db.lock().unwrap();
-        let body = |payload: String| {
-            serde_json::from_str::<Payload>(&payload)
-                .ok()
-                .map(|p| p.body)
-        };
+        let body = |text: String| serde_json::from_str::<Payload>(&text).ok().map(|p| p.body);
         let mut edits: HashMap<(String, String), String> = HashMap::new();
         let mut stmt = db.prepare(
-            "SELECT author, target, payload FROM events
+            "SELECT author, target, payload FROM log
              WHERE kind = 'edit' AND (?1 IS NULL OR channel = ?1) ORDER BY seq",
         )?;
         let mut rows = stmt.query([channel])?;
         while let Some(r) = rows.next()? {
-            if let Some(Body::Edit { text, .. }) = body(r.get(2)?) {
+            if let Some(Body::Edit { text, .. }) = body(payload(r, 2)?) {
                 edits.insert((r.get(0)?, r.get(1)?), text);
             }
         }
         let mut found = Vec::new();
         let mut stmt = db.prepare(
-            "SELECT id, author, payload FROM events
+            "SELECT id, author, payload FROM log
              WHERE kind = 'message' AND (?1 IS NULL OR channel = ?1) ORDER BY ts DESC, id DESC",
         )?;
         let mut rows = stmt.query([channel])?;
         while let Some(r) = rows.next()? {
             let id: String = r.get(0)?;
-            let Some(Body::Message { text, files, .. }) = body(r.get(2)?) else {
+            let Some(Body::Message { text, files, .. }) = body(payload(r, 2)?) else {
                 continue;
             };
             let key = (r.get(1)?, id);
@@ -466,9 +675,9 @@ impl Store {
         author: Option<&str>,
     ) -> Result<Vec<StoredEvent>, StoreError> {
         self.load(
-            "SELECT rid, payload, sig, received_at FROM events
+            "SELECT rid, payload, sig, received_at FROM log
              WHERE kind = 'message' AND (?1 IS NULL OR channel = ?1)
-             AND (?2 IS NULL OR author = ?2) AND payload LIKE '%\"files\":[%' ORDER BY ts, id",
+             AND (?2 IS NULL OR author = ?2) AND (typeof(payload) = 'blob' OR payload LIKE '%\"files\":[%') ORDER BY ts, id",
             params![channel, author],
         )
     }
@@ -482,7 +691,7 @@ impl Store {
     ) -> Result<Vec<StoredEvent>, StoreError> {
         let (ts, id) = before.unwrap_or((i64::MAX, ""));
         let mut page = self.load(
-            "SELECT rid, payload, sig, received_at FROM events
+            "SELECT rid, payload, sig, received_at FROM log
              WHERE kind = 'message' AND channel = ?1 AND (ts < ?2 OR (ts = ?2 AND id < ?3))
              ORDER BY ts DESC, id DESC LIMIT ?4",
             params![
@@ -506,7 +715,7 @@ impl Store {
     ) -> Result<Vec<(String, String, i64)>, StoreError> {
         let db = self.db.lock().unwrap();
         let mut stmt = db.prepare_cached(
-            "SELECT id, author, ts FROM events
+            "SELECT id, author, ts FROM log
              WHERE kind = 'message' AND channel = ?1 AND rid > ?2 AND author != ?3
              ORDER BY ts, id",
         )?;
@@ -519,7 +728,7 @@ impl Store {
     pub fn last_rid(&self, channel: &str) -> Result<i64, StoreError> {
         let db = self.db.lock().unwrap();
         let max: Option<i64> = db.query_row(
-            "SELECT MAX(rid) FROM events WHERE kind = 'message' AND channel = ?1",
+            "SELECT MAX(rid) FROM log WHERE kind = 'message' AND channel = ?1",
             [channel],
             |r| r.get(0),
         )?;
@@ -588,6 +797,7 @@ mod tests {
                     replies: Vec::new(),
                     mentions: Vec::new(),
                 },
+                session: None,
             },
         )
         .verify()
@@ -663,6 +873,7 @@ mod erase_tests {
                     replies: Vec::new(),
                     mentions: Vec::new(),
                 },
+                session: None,
             },
         )
         .verify()
@@ -706,6 +917,7 @@ mod erase_tests {
             id: "made-up".into(),
             channel: "gone".into(),
             message: None,
+            session: None,
         };
         assert!(store.insert_erased(&fake, 0).unwrap());
         assert!(store.insert(&real, 0).unwrap());
@@ -745,6 +957,7 @@ mod erase_tests {
                     channel: "chat".into(),
                     message: first.id.clone(),
                 },
+                session: None,
             },
         )
         .verify()
@@ -756,7 +969,8 @@ mod erase_tests {
             store.insert(&deletion, 0).unwrap();
             let db = store.db.lock().unwrap();
             db.execute_batch(
-                "UPDATE events SET kind = 'unknown', channel = NULL WHERE seq = 2;
+                "DROP VIEW log;
+                 UPDATE events SET kind = 'unknown', channel = NULL WHERE seq = 2;
                  DROP INDEX events_target;
                  ALTER TABLE events DROP COLUMN target;",
             )
@@ -767,5 +981,77 @@ mod erase_tests {
         let author = key_hex(&key.public());
         assert_eq!(store.version_vector().unwrap()[&author], 2);
         assert!(store.deletion(&author, &first.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn anonymity_mode_stays_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("w.db");
+        let author = SecretKey::generate();
+        let write = |store: &Store, seq: u64, text: &str, session: Option<&str>| {
+            let event = SignedEvent::create(
+                &author,
+                &Payload {
+                    v: if session.is_some() { 2 } else { 1 },
+                    group: "g".into(),
+                    author: key_hex(&author.public()),
+                    seq,
+                    ts: seq as i64,
+                    body: Body::Message {
+                        channel: "c".into(),
+                        text: text.into(),
+                        files: vec![],
+                        replies: vec![],
+                        mentions: vec![],
+                    },
+                    session: session.map(String::from),
+                },
+            );
+            store.insert(&event.verify().unwrap(), 1).unwrap()
+        };
+        let me = key_hex(&author.public());
+        let texts = |store: &Store| {
+            let rows = store.messages("c", None, 10).unwrap();
+            let text = |r: &StoredEvent| match &r.event.payload.body {
+                Body::Message { text, .. } => text.clone(),
+                _ => unreachable!(),
+            };
+            rows.iter().map(text).collect::<Vec<_>>()
+        };
+        let have = |store: &Store| store.version_vector().unwrap().get(&me).copied();
+        {
+            let store = Store::open(&path).unwrap();
+            write(&store, 1, "ordinary", None);
+            assert!(write(&store, 2, "whisper", Some("s")));
+            assert!(!write(&store, 2, "whisper", Some("s")), "already here");
+            write(&store, 3, "ordinary too", None);
+            assert_eq!(texts(&store), ["ordinary", "whisper", "ordinary too"]);
+            assert_eq!(have(&store), Some(3));
+            // In memory it's encrypted.
+            let kept: Vec<u8> = {
+                let db = store.db.lock().unwrap();
+                db.query_row("SELECT payload FROM ram.events", [], |r| r.get(0))
+                    .unwrap()
+            };
+            assert!(!kept.windows(7).any(|w| w == b"whisper"));
+            for file in std::fs::read_dir(dir.path()).unwrap() {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                assert!(!bytes.windows(7).any(|w| w == b"whisper"));
+            }
+        }
+        // Closed and opened again: gone, and others can tell it's missing. But
+        // its number is still taken.
+        let store = Store::open(&path).unwrap();
+        assert_eq!(texts(&store), ["ordinary", "ordinary too"]);
+        assert_eq!(have(&store), Some(1));
+        assert_eq!(store.next_seq(&me).unwrap(), 4);
+        assert_eq!(store.by_author_after(&me, 0, 10).unwrap().len(), 2);
+        // Someone who still had it sends it again.
+        assert!(write(&store, 2, "whisper", Some("s")));
+        assert_eq!(have(&store), Some(3));
+        assert!(store.erase_session("s").unwrap());
+        assert_eq!(texts(&store), ["ordinary", "ordinary too"]);
+        assert_eq!(have(&store), Some(3));
+        assert!(!store.erase_session("s").unwrap());
     }
 }

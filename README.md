@@ -30,6 +30,7 @@ Every friend's app keeps the group's history and talks directly to the others. T
 - If the person who wrote something is gone, any friend who has it passes it on
 - Single-use invites, and every message is signed by its author
 - The owner and admins manage channels and can remove people. Deleting a channel or the whole group erases it, files included, from everyone's computer
+- Anonymity mode: the owner turns it on, everything sent is kept only in memory, and it's erased for everyone when it's turned off
 - Connections are encrypted end to end and get through home routers on their own
 - Send files of any size, with previews for pictures, videos, code and text. Big files resume if the connection drops
 - Voice channels: join, talk, leave. Echo cancellation, and noise suppression with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet)

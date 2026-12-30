@@ -188,7 +188,7 @@ export function MessageRow({
   actions?: MessageActions;
 }) {
   const editing = actions?.editing === message.id;
-  const classes = ["row", head && "head", message.system && "system", message.mine && "self", message.mentions_me && "mentions-me"]
+  const classes = ["row", head && "head", message.system && "system", message.mine && "self", message.mentions_me && "mentions-me", message.session && "anonymous"]
     .filter(Boolean)
     .join(" ");
   const openPerson = useOpenPerson();
@@ -280,7 +280,7 @@ export function MessageList(props: Props) {
   const { channelId, channelName, messages, awayFrom, hasMore, loaded, loadingOlder, onLoadOlder, actions } = props;
   const ref = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
-  const last = useRef({ channelId, firstId: null as string | null, height: 0, jumped: false });
+  const last = useRef({ channelId, firstId: null as string | null, lastId: null as string | null, height: 0, jumped: false });
   const items = useMemo(() => buildStream(messages, awayFrom), [messages, awayFrom]);
   const content = useRef<HTMLDivElement>(null);
   // Set while you're reading further up: the newest message you had seen.
@@ -322,6 +322,12 @@ export function MessageList(props: Props) {
       stick.current = true;
       el.scrollTop = el.scrollHeight;
     }
+    // Sending something takes you down to it.
+    const latest = messages[messages.length - 1];
+    if (prev.channelId === channelId && prev.lastId && latest?.mine && latest.id !== prev.lastId && Date.now() - latest.ts < 10_000) {
+      held = null;
+      stick.current = true;
+    }
     const away = el.querySelector<HTMLElement>(".away");
     if (away && !jumped && loaded) {
       // Opening a channel with unread messages: start at the "while you were away" line.
@@ -333,7 +339,7 @@ export function MessageList(props: Props) {
     } else if (!keepHeld(el) && stick.current) {
       el.scrollTop = el.scrollHeight;
     }
-    last.current = { channelId, firstId, height: el.scrollHeight, jumped };
+    last.current = { channelId, firstId, lastId: latest?.id ?? null, height: el.scrollHeight, jumped };
     if (stick.current) setAway(null);
   }, [items, channelId, messages, loaded]);
 

@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { errorText, type Bridge } from "../bridge";
 import { applyAppearance, type NotifyMode } from "../lib/appearance";
 import { useAppearance } from "../lib/context";
-import type { UpdateInfo } from "../types";
+import type { GroupInfo, UpdateInfo } from "../types";
+import { AnonymityChoice } from "./AnonymityChoice";
 import { AppearancePanel } from "./AppearancePanel";
 import { Dialog } from "./Dialog";
 import { FilesPanel } from "./FilesPanel";
@@ -13,8 +14,8 @@ interface Props {
   bridge: Bridge;
   /** A newer version found by the startup check, if any. */
   known: UpdateInfo | null;
-  /** The group's name, when you own it (so you can delete it). */
-  ownedGroup: string | null;
+  /** The group, when you own it. */
+  ownedGroup: GroupInfo | null;
   /** In a voice channel right now. */
   inCall: boolean;
   onBackup: () => void;
@@ -109,13 +110,15 @@ export function SettingsDialog({ bridge, known, ownedGroup, inCall, onBackup, on
             </div>
           </section>
 
+          {ownedGroup && <AnonymityChoice bridge={bridge} on={Boolean(ownedGroup.anonymous)} />}
+
           {ownedGroup && (
             <section className="settings-section" aria-labelledby="settings-group">
               <h3 id="settings-group">Group</h3>
               {confirmDelete ? (
                 <>
                   <p className="warning">
-                    This erases {ownedGroup} with every message and file in it, on everyone's computer. Copies saved
+                    This erases {ownedGroup.name} with every message and file in it, on everyone's computer. Copies saved
                     elsewhere stay. It can't be undone.
                   </p>
                   <div className="settings-actions">

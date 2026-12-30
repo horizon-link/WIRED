@@ -8,6 +8,7 @@ mod files;
 mod media;
 mod notify;
 mod preview;
+mod privacy;
 mod update;
 mod voice;
 
@@ -184,6 +185,14 @@ async fn search(state: State<'_, AppState>, query: String, channel: Option<Strin
 }
 
 #[tauri::command]
+async fn set_anonymous(state: State<'_, AppState>, on: bool) -> Res<()> {
+    node(&state)
+        .await
+        .set_anonymous(on)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn delete_group(state: State<'_, AppState>) -> Res<()> {
     node(&state).await.delete_group().map_err(|e| e.to_string())
 }
@@ -355,7 +364,7 @@ async fn open_url(app: AppHandle, url: String) -> Res<()> {
 async fn media_url(state: State<'_, AppState>, hash: String, mime: String) -> Res<Option<String>> {
     Ok(node(&state)
         .await
-        .file_path(&hash)
+        .file(&hash)
         .map(|_| state.media.url(&hash, &mime)))
 }
 
@@ -472,6 +481,7 @@ fn data_dir(app: &AppHandle) -> PathBuf {
 }
 
 pub fn run() {
+    privacy::no_crash_dumps();
     let mut builder = tauri::Builder::default();
     // A second copy with its own data folder is allowed (for testing with yourself);
     // otherwise launching again just focuses the open window.
@@ -519,6 +529,7 @@ pub fn run() {
             order_channels,
             set_admin,
             remove_member,
+            set_anonymous,
             search,
             delete_group,
             load_appearance,
@@ -559,6 +570,9 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            // Before the window exists, so its processes are covered too.
+            privacy::keep_out_of_swap();
+            privacy::remove_window_dumps(&handle);
             let dir = data_dir(&handle);
             let node = tauri::async_runtime::block_on(Node::open(&dir, options()))?;
             let forwarder = forward_events(&handle, &node);
@@ -568,7 +582,7 @@ pub fn run() {
                 let (app, hash) = (lookup_app.clone(), hash.to_string());
                 Box::pin(async move {
                     let state = app.try_state::<AppState>()?;
-                    crate::node(&state).await.file_path(&hash)
+                    crate::node(&state).await.file(&hash)
                 })
             });
             let media = tauri::async_runtime::block_on(media::MediaServer::start(lookup))?;
@@ -615,6 +629,7 @@ pub fn run() {
             // Close connections cleanly so friends see us go offline right away.
             let state = app.state::<AppState>();
             state.voice.stop();
+            privacy::remove_window_dumps(app);
             tauri::async_runtime::block_on(async {
                 let node = node(&state).await;
                 let _ = tokio::time::timeout(Duration::from_secs(2), node.shutdown()).await;

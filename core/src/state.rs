@@ -17,6 +17,8 @@ pub struct GroupInfo {
     pub id: String,
     pub name: String,
     pub created_by: String,
+    /// Anonymity mode's current session, while it's on.
+    pub anonymous: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -53,6 +55,9 @@ pub struct GroupState {
     pub channels: Vec<ChannelInfo>,
     /// Deleted channels. Their messages are erased wherever they turn up.
     pub deleted_channels: HashSet<String>,
+    /// Anonymity mode sessions that are over. What was sent in them is erased
+    /// wherever it turns up.
+    pub ended_sessions: HashSet<String>,
     /// The owner deleted the group.
     pub deleted: bool,
     order: Vec<String>,
@@ -72,7 +77,8 @@ impl GroupState {
     /// `events` must be the group's non-message events ordered by `(ts, id)`.
     ///
     /// The owner (who created the group) and admins manage channels. Only the
-    /// owner hands out admin and can delete the group. Admins can remove members,
+    /// owner hands out admin, turns anonymity mode on and off, and can delete the
+    /// group. Admins can remove members,
     /// and the owner can remove admins too.
     pub fn build(group_id: &str, events: &[StoredEvent]) -> Self {
         let mut state = Self::default();
@@ -96,6 +102,7 @@ impl GroupState {
                         id: group_id.into(),
                         name: group_name.clone(),
                         created_by: p.author.clone(),
+                        anonymous: None,
                     });
                     state.members.insert(p.author.clone(), name.clone());
                     state.joined.insert(p.author.clone(), p.ts);
@@ -195,6 +202,7 @@ impl GroupState {
                 _ => {}
             }
         }
+        state.follow_anonymity(group_id, events);
         let order = std::mem::take(&mut state.order);
         state.channels.sort_by_key(|c| {
             order
@@ -204,6 +212,29 @@ impl GroupState {
         });
         state.order = order;
         state
+    }
+
+    /// Turning anonymity mode on and off carries no time, so nobody's computer
+    /// keeps when it happened. The owner's own numbering gives the order.
+    fn follow_anonymity(&mut self, group_id: &str, events: &[StoredEvent]) {
+        let mut changes: Vec<(u64, bool, &String)> = events
+            .iter()
+            .filter(|e| e.event.payload.group == group_id)
+            .filter(|e| self.is_owner(&e.event.payload.author))
+            .filter_map(|e| match e.event.payload.body {
+                Body::Anonymous { on } => Some((e.event.payload.seq, on, &e.event.id)),
+                _ => None,
+            })
+            .collect();
+        changes.sort();
+        let Some(group) = &mut self.group else { return };
+        for (_, on, id) in changes {
+            if !on {
+                self.ended_sessions.extend(group.anonymous.take());
+            } else if group.anonymous.is_none() {
+                group.anonymous = Some(id.clone());
+            }
+        }
     }
 
     pub fn is_owner(&self, key: &str) -> bool {
@@ -285,6 +316,7 @@ mod tests {
                     seq: self.ts as u64,
                     ts: self.ts,
                     body,
+                    session: None,
                 },
             )
             .verify()
@@ -294,6 +326,22 @@ mod tests {
                 event,
                 received_at: 0,
             });
+        }
+
+        /// Like the real thing: anonymity mode's changes have no time, so they
+        /// come before everything else.
+        fn without_times(&self) -> GroupState {
+            let mut events = self.events.clone();
+            for e in &mut events {
+                if matches!(e.event.payload.body, Body::Anonymous { .. }) {
+                    e.event.payload.ts = 0;
+                }
+            }
+            events.sort_by(|a, b| {
+                let key = |e: &StoredEvent| (e.event.payload.ts, e.event.id.clone());
+                key(a).cmp(&key(b))
+            });
+            GroupState::build("g", &events)
         }
 
         fn state(&self) -> GroupState {
@@ -538,5 +586,39 @@ mod tests {
         assert!(state.is_member(&id));
         assert!(state.removed.is_empty());
         assert!(state.has_arrived(&id, "fresh"));
+    }
+
+    #[test]
+    fn only_the_owner_changes_anonymity_mode() {
+        let (owner, kei) = (SecretKey::generate(), SecretKey::generate());
+        let mut log = group(&owner, &kei);
+        let now = |log: &Log| log.state().group.unwrap().anonymous;
+        log.add(
+            &owner,
+            Body::Role {
+                member: key_hex(&kei.public()),
+                admin: true,
+            },
+        );
+        log.add(&kei, Body::Anonymous { on: true });
+        assert_eq!(now(&log), None, "not even admins");
+
+        log.add(&owner, Body::Anonymous { on: true });
+        let first = now(&log).unwrap();
+        // Turning it on twice is still the same session.
+        log.add(&owner, Body::Anonymous { on: true });
+        log.add(&kei, Body::Anonymous { on: false });
+        assert_eq!(now(&log).as_ref(), Some(&first));
+        assert!(log.state().ended_sessions.is_empty());
+
+        log.add(&owner, Body::Anonymous { on: false });
+        assert_eq!(now(&log), None);
+        log.add(&owner, Body::Anonymous { on: true });
+        assert_ne!(now(&log).unwrap(), first);
+        assert_eq!(log.state().ended_sessions, HashSet::from([first.clone()]));
+
+        let timeless = log.without_times();
+        assert_eq!(timeless.group.unwrap().anonymous, now(&log));
+        assert_eq!(timeless.ended_sessions, HashSet::from([first]));
     }
 }
